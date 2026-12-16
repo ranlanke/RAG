@@ -1,0 +1,143 @@
+/* Legacy workspace styles use high-specificity important rules. Keep this override scoped to the new knowledge workspace. */
+#app#app .ckb-simple-library {
+  --ks-accent: #245bdb !important;
+  --ks-tint: #edf3ff !important;
+  --ks-ink: #172b4d !important;
+  --ks-muted: #52647c !important;
+  --ks-line: #dde5ef !important;
+  --ks-surface: #fff !important;
+  --ks-background: #f7f9fc !important;
+  color: var(--ks-ink) !important;
+  background: var(--ks-surface) !important;
+}
+#app#app .ckb-simple-library[data-theme="dark"] {
+  --ks-accent: #9cbdff !important;
+  --ks-tint: #243859 !important;
+  --ks-ink: #e9eff8 !important;
+  --ks-muted: #a7b8cd !important;
+  --ks-line: #3b4c65 !important;
+  --ks-surface: #172337 !important;
+  --ks-background: #121d2e !important;
+}
+#app#app .ckb-simple-library .ckb-navigation { background: var(--ks-surface) !important; box-shadow: none !important; border-bottom: 1px solid var(--ks-line) !important; }
+#app#app .ckb-simple-library .ckb-library-layout { padding: 0 !important; background: var(--ks-surface) !important; border: 0 !important; box-shadow: none !important; }
+#app#app .ckb-simple-library .ckb-library-content { display: flex !important; flex-direction: column !important; gap: 0 !important; padding: 24px !important; background: var(--ks-surface) !important; min-width: 0 !important; }
+#app#app .ckb-simple-library .ckb-command-bar { align-items: flex-start !important; flex-wrap: wrap !important; gap: 16px !important; padding: 0 !important; border: 0 !important; box-shadow: none !important; background: transparent !important; }
+#app#app .ckb-simple-library .ckb-command-left { flex: 1 1 250px !important; min-width: 0 !important; }
+#app#app .ckb-simple-library .ckb-cmd-title { font-size: 24px !important; font-weight: 650 !important; line-height: 1.5 !important; color: var(--ks-ink) !important; }
+#app#app .ckb-simple-library .ckb-cmd-breadcrumb { flex-wrap: wrap !important; row-gap: 6px !important; min-width: 0 !important; }
+#app#app .ckb-simple-library .ckb-crumb-current { max-width: 480px !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; color: var(--ks-ink) !important; }
+#app#app .ckb-simple-library .ckb-cmd-meta { font-size: 13px !important; color: var(--ks-muted) !important; }
+#app#app .ckb-simple-library .ckb-command-right { flex: 0 1 auto !important; flex-wrap: wrap !important; justify-content: flex-end !important; gap: 8px !important; }
+#app#app .ckb-simple-library .ckb-cmd-search { width: 290px !important; min-width: 180px !important; height: 40px !important; border: 1px solid #b6c5da !important; background: var(--ks-surface) !important; border-radius: 7px !important; }
+#app#app .ckb-simple-library .ckb-cmd-search input { color: var(--ks-ink) !important; font-size: 14px !important; }
+#app#app .ckb-simple-library .ckb-cmd-search input::placeholder { color: var(--ks-muted) !important; opacity: 1 !important; }
+#app#app .ckb-simple-library .ckb-cmd-btn { min-height: 40px !important; padding: 8px 14px !important; border: 1px solid var(--ks-line) !important; border-radius: 7px !important; background: var(--ks-surface) !important; color: var(--ks-ink) !important; font-size: 14px !important; box-shadow: none !important; }
+#app#app .ckb-simple-library .ckb-cmd-btn.is-primary { background: #245bdb !important; color: #fff !important; border-color: #245bdb !important; }
+#app#app .ckb-simple-library .ckb-cmd-ghost-icon { width: 40px !important; height: 40px !important; border-radius: 7px !important; color: var(--ks-muted) !important; }
+#app#app .ckb-simple-library .ckb-library-description { margin: 8px 0 20px !important; color: var(--ks-muted) !important; font-size: 14px !important; line-height: 1.7 !important; }
+#app#app .ckb-simple-library .ckb-directory-loading { display: flex !important; align-items: center !important; gap: 9px !important; padding: 12px 16px !important; margin: 12px 0 !important; border-radius: 7px !important; background: var(--ks-tint) !important; color: var(--ks-ink) !important; font-size: 14px !important; }
+#app#app .ckb-simple-library .ckb-library-body { display: flex !important; gap: 20px !important; min-width: 0 !important; align-items: flex-start !important; margin-top: 16px !important; }
+#app#app .ckb-simple-library .ckb-library-main { flex: 1 1 0 !important; min-width: 0 !important; }
+#app#app .ckb-simple-library :is(.ckb-view-panel, .ckb-library-content, .ckb-library-body, .ckb-library-main, .ckb-directory-stage, .ckb-table-scroll, .ckb-document-table, .ckb-project-row, .ckb-compact-row, .ckb-project-navigation, .ckb-tab-indicator) { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+#app#app .ckb-simple-library .ckb-directory-grid,
+#app#app .ckb-simple-library .ckb-document-table { background: var(--ks-surface) !important; border-color: var(--ks-line) !important; border-radius: 8px !important; box-shadow: none !important; }
+/* Secondary attributes remain in project details; primary rows stay easy to scan. */
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-list-head,
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-row,
+#app#app .ckb-simple-library .ckb-independent-head { display: grid !important; grid-template-columns: 32px minmax(220px, 1fr) 112px 84px 110px 144px !important; gap: 12px !important; align-items: center !important; min-width: 790px !important; }
+#app#app .ckb-simple-library.ckb-view-library .ckb-col-proj-summary,
+#app#app .ckb-simple-library.ckb-view-library .ckb-head-creator,
+#app#app .ckb-simple-library.ckb-view-library .ckb-head-uploaders,
+#app#app .ckb-simple-library.ckb-view-library .ckb-head-permission,
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-row > .ckb-project-summary,
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-row > .ckb-project-creator,
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-row > .ckb-project-uploaders,
+#app#app .ckb-simple-library.ckb-view-library .ckb-project-row > .ckb-project-perm { display: none !important; }
+#app#app .ckb-simple-library .ckb-project-list-head,
+#app#app .ckb-simple-library .ckb-independent-head { height: auto !important; min-height: 52px !important; max-height: none !important; box-sizing: border-box !important; padding: 14px 16px !important; line-height: 22px !important; background: var(--ks-background) !important; color: var(--ks-muted) !important; font-size: 13px !important; border-bottom: 1px solid var(--ks-line) !important; }
+#app#app .ckb-simple-library .ckb-project-list-head > .ckb-sort-th:first-of-type { padding-inline-start: 24px !important; }
+#app#app .ckb-simple-library .ckb-project-row { padding: 15px 16px !important; min-height: 64px !important; height: auto !important; max-height: none !important; border-color: var(--ks-line) !important; box-shadow: none !important; }
+#app#app .ckb-simple-library .ckb-project-row:hover,
+#app#app .ckb-simple-library .ckb-compact-row:hover > td { background: var(--ks-background) !important; }
+#app#app .ckb-simple-library .ckb-project-row.selected,
+#app#app .ckb-simple-library .ckb-compact-row.selected > td { background: var(--ks-tint) !important; }
+#app#app .ckb-simple-library .ckb-project-door { display: flex !important; flex-direction: row !important; align-items: center !important; width: 100% !important; max-width: 100% !important; gap: 10px !important; min-width: 0 !important; color: var(--ks-ink) !important; }
+#app#app .ckb-simple-library .ckb-project-name-cell { min-width: 0 !important; }
+#app#app .ckb-simple-library .ckb-project-name-text { font-size: 14px !important; font-weight: 550 !important; }
+#app#app .ckb-simple-library .ckb-project-card-actions { justify-content: flex-end !important; gap: 12px !important; }
+#app#app .ckb-simple-library .ckb-simple-permission { flex: 0 0 auto !important; font-size: 11px !important; font-weight: 400 !important; font-style: normal !important; color: var(--ks-muted) !important; white-space: nowrap !important; }
+#app#app .ckb-simple-library .ckb-simple-permission.is-secret,
+#app#app .ckb-simple-library .ckb-simple-permission.is-restricted { color: var(--ks-accent) !important; }
+#app#app .ckb-simple-library .ckb-independent-heading { display: flex !important; gap: 12px !important; align-items: baseline !important; padding: 24px 16px 12px !important; border-top: 1px solid var(--ks-line) !important; background: var(--ks-surface) !important; }
+#app#app .ckb-simple-library .ckb-independent-heading h3 { margin: 0 !important; color: var(--ks-ink) !important; font-size: 16px !important; font-weight: 600 !important; }
+#app#app .ckb-simple-library .ckb-independent-heading span { color: var(--ks-muted) !important; font-size: 12px !important; }
+#app#app .ckb-simple-library.ckb-view-cases .ckb-independent-head { display: none !important; }
+#app#app .ckb-simple-library .ckb-independent-pagination { display: flex !important; gap: 12px !important; align-items: center !important; flex-wrap: wrap !important; padding: 12px 16px !important; color: var(--ks-muted) !important; font-size: 13px !important; }
+#app#app .ckb-simple-library .ckb-independent-pagination button { padding: 8px 12px !important; border: 1px solid var(--ks-line) !important; border-radius: 6px !important; background: var(--ks-surface) !important; color: var(--ks-accent) !important; cursor: pointer !important; }
+#app#app .ckb-simple-library .ckb-independent-pagination button:disabled { opacity: .45 !important; cursor: default !important; }
+#app#app .ckb-simple-library .ckb-project-navigation { flex: 0 0 202px !important; min-width: 0 !important; max-height: 65vh !important; overflow: auto !important; background: var(--ks-background) !important; border: 1px solid var(--ks-line) !important; border-radius: 8px !important; position: sticky !important; top: 12px !important; }
+#app#app .ckb-simple-library .ckb-project-navigation summary { cursor: pointer !important; padding: 15px 14px !important; color: var(--ks-muted) !important; font-size: 13px !important; font-weight: 600 !important; }
+#app#app .ckb-simple-library .ckb-project-navigation ul { list-style: none !important; padding: 0 6px 12px !important; margin: 0 !important; }
+#app#app .ckb-simple-library .ckb-project-navigation button { display: flex !important; gap: 9px !important; align-items: center !important; width: 100% !important; min-height: 40px !important; padding: 9px 14px !important; border: 0 !important; border-radius: 5px !important; background: transparent !important; color: var(--ks-ink) !important; font: inherit !important; font-size: 13px !important; cursor: pointer !important; text-align: left !important; }
+#app#app .ckb-simple-library .ckb-project-navigation button span { overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; }
+#app#app .ckb-simple-library .ckb-project-navigation button[aria-current] { background: var(--ks-tint) !important; color: var(--ks-accent) !important; font-weight: 600 !important; }
+#app#app .ckb-simple-library .ckb-project-navigation button:hover { background: var(--ks-tint) !important; }
+#app#app .ckb-simple-library .ckb-project-navigation p { margin: 0 14px 14px !important; color: var(--ks-muted) !important; font-size: 13px !important; }
+#app#app .ckb-simple-library .ckb-document-table th { background: var(--ks-background) !important; color: var(--ks-muted) !important; height: 46px !important; border-color: var(--ks-line) !important; }
+#app#app .ckb-simple-library .ckb-document-table td { height: 62px !important; border-color: var(--ks-line) !important; }
+#app#app .ckb-simple-library .ckb-selection-bar { order: 20 !important; position: sticky !important; bottom: 12px !important; z-index: 6 !important; margin-top: 16px !important; padding: 12px 16px !important; border: 1px solid #a8c2fb !important; border-radius: 8px !important; background: var(--ks-tint) !important; color: var(--ks-ink) !important; box-shadow: 0 4px 14px #10274c0d !important; }
+#app#app .ckb-simple-library .ckb-selection-explanation { padding-left: 12px !important; color: var(--ks-muted) !important; font-size: 12px !important; font-weight: 400 !important; }
+#app#app .ckb-simple-library .ckb-selection-bar { height: auto !important; max-height: none !important; min-height: 64px !important; overflow: visible !important; align-items: center !important; }
+#app#app .ckb-simple-library .ckb-row-action-link,
+#app#app .ckb-simple-library .ckb-file-more { opacity: 1 !important; color: var(--ks-accent) !important; }
+#app#app .ckb-simple-library .ckb-page-intro { margin: 0 0 20px !important; }
+#app#app .ckb-simple-library .ckb-page-intro h2 { margin: 0 0 6px !important; color: var(--ks-ink) !important; font-size: 26px !important; font-weight: 650 !important; }
+#app#app .ckb-simple-library .ckb-page-intro p { margin: 0 !important; color: var(--ks-muted) !important; line-height: 1.7 !important; font-size: 14px !important; }
+#app#app .ckb-simple-library .ckb-home-hero { background: var(--ks-background) !important; border: 1px solid var(--ks-line) !important; box-shadow: none !important; border-radius: 10px !important; }
+#app#app .ckb-simple-library .ckb-home-card { border: 1px solid var(--ks-line) !important; box-shadow: none !important; border-radius: 8px !important; }
+#app#app .ckb-simple-library .ckb-chat-layout { background: var(--ks-background) !important; }
+#app#app .ckb-simple-library .ckb-chat-main { background: var(--ks-surface) !important; border: 1px solid var(--ks-line) !important; box-shadow: none !important; }
+#app#app .ckb-simple-library .ckb-chat-ambience,
+#app#app .ckb-simple-library .ckb-chat-space small { display: none !important; }
+#app#app .ckb-simple-library .ckb-chat-aside { background: var(--ks-background) !important; box-shadow: none !important; }
+#app#app .ckb-simple-library button:focus-visible,
+#app#app .ckb-simple-library input:focus-visible,
+#app#app .ckb-simple-library summary:focus-visible { outline: 2px solid var(--ks-accent) !important; outline-offset: 3px !important; }
+@media (max-width: 1100px) {
+  #app#app .ckb-simple-library .ckb-table-scroll { height: auto !important; max-height: 65vh !important; overflow: auto !important; width: 100% !important; }
+  #app#app .ckb-simple-library .ckb-document-table { display: table !important; min-width: 720px !important; width: 100% !important; }
+  #app#app .ckb-simple-library .ckb-document-table thead { display: table-header-group !important; }
+  #app#app .ckb-simple-library .ckb-document-table tbody { display: table-row-group !important; }
+  #app#app .ckb-simple-library .ckb-document-table tr { display: table-row !important; height: auto !important; max-height: none !important; overflow: visible !important; }
+  #app#app .ckb-simple-library .ckb-document-table td { display: table-cell !important; position: static !important; padding: 12px !important; height: 62px !important; max-height: none !important; overflow: visible !important; vertical-align: middle !important; }
+  #app#app .ckb-simple-library .ckb-command-right { justify-content: flex-start !important; flex: 1 1 100% !important; }
+  #app#app .ckb-simple-library .ckb-cmd-search { flex: 1 1 240px !important; }
+  #app#app .ckb-simple-library .ckb-project-navigation { flex-basis: 170px !important; }
+  #app#app .ckb-simple-library .ckb-library-body { gap: 12px !important; }
+}
+@media (max-width: 760px) {
+  #app#app .ckb-simple-library .ckb-library-content { padding: 16px 12px !important; }
+  #app#app .ckb-simple-library .ckb-command-left { flex-basis: 100% !important; }
+  #app#app .ckb-simple-library .ckb-cmd-title { font-size: 22px !important; }
+  #app#app .ckb-simple-library .ckb-cmd-search { flex-basis: 100% !important; width: 100% !important; }
+  #app#app .ckb-simple-library .ckb-cmd-btn,
+  #app#app .ckb-simple-library .ckb-cmd-ghost-icon { min-height: 44px !important; }
+  #app#app .ckb-simple-library .ckb-library-body { flex-direction: column !important; }
+  #app#app .ckb-simple-library .ckb-library-main { flex: none !important; width: 100% !important; min-height: 0 !important; }
+  #app#app .ckb-simple-library .ckb-table-scroll { flex: none !important; height: auto !important; max-height: 65vh !important; overflow: auto !important; width: 100% !important; }
+  #app#app .ckb-simple-library .ckb-document-table { display: table !important; min-width: 720px !important; width: 100% !important; }
+  #app#app .ckb-simple-library .ckb-document-table thead { display: table-header-group !important; }
+  #app#app .ckb-simple-library .ckb-document-table tbody { display: table-row-group !important; }
+  #app#app .ckb-simple-library .ckb-document-table tr { display: table-row !important; height: auto !important; max-height: none !important; overflow: visible !important; }
+  #app#app .ckb-simple-library .ckb-document-table td { display: table-cell !important; position: static !important; padding: 12px !important; height: 62px !important; max-height: none !important; overflow: visible !important; vertical-align: middle !important; }
+  #app#app .ckb-simple-library .ckb-project-navigation { flex: none !important; position: static !important; width: 100% !important; max-height: 240px !important; }
+  #app#app .ckb-simple-library .ckb-selection-bar { position: static !important; flex-wrap: wrap !important; gap: 12px !important; }
+  #app#app .ckb-simple-library .ckb-selection-actions { flex-wrap: wrap !important; }
+  #app#app .ckb-simple-library .ckb-selection-explanation { display: block !important; padding: 4px 0 0 !important; }
+  #app#app .ckb-simple-library .ckb-crumb-current { max-width: 220px !important; }
+  #app#app .ckb-simple-library .ckb-detail-drawer { width: 100% !important; max-width: 100% !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app#app .ckb-simple-library *, #app#app .ckb-simple-library *::before, #app#app .ckb-simple-library *::after { scroll-behavior: auto !important; transition: none !important; }
+}

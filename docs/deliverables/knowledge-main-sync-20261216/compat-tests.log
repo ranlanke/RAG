@@ -1,0 +1,43 @@
+✔ theme gallery has all 50 reference images and choosing a theme does not generate (0.728ms)
+✔ optional H5 navigation preserves the existing views and blocks the disabled entry (0.4538ms)
+✔ source shortcut is read-only permission based and does not accept its own H5 output (0.0971ms)
+✔ preview keeps a unique origin and neither title confirmation nor advanced configuration (0.0547ms)
+✔ completed titles open the independent reader; other records show progress (0.5089ms)
+✔ complete pending candidates open the reader and selected repairs send only their chapter (0.1608ms)
+✔ copy and cut only mark clipboard; successful cut clears and copy stays reusable (7.8252ms)
+✔ lost response retry reuses id and consumes completed preview without another mutation (1.7378ms)
+✔ source rejection keeps clipboard and user switch clears before sending (1.6312ms)
+✔ permission confirmation cancel prevents paste and read-only sources cannot be copied (2.6182ms)
+✔ keyboard shortcuts leave text inputs and selected text untouched (1.6303ms)
+✔ paste cannot cross library/experience boundary or write a read-only project (1.1877ms)
+✔ saved answer exports download only for the same account and conversation (6.8894ms)
+✔ switching conversations during export discards a late file (1.5835ms)
+✔ redacted or unsaved answers cannot request exports and server refusal never downloads (15.2277ms)
+✔ body parsing preserves native Response methods and releases the read deadline (1.6991ms)
+✔ account switch while json body waits cannot restore old account data (1.662ms)
+✔ account switch while blob body waits cannot restore old account data (1.499ms)
+✔ a timed out body aborts only the read and never automatically retries (1.8785ms)
+✔ a transport abort during headers preserves the actionable timeout message (1.3659ms)
+✔ a transport abort during body preserves the actionable timeout message (1.1081ms)
+✔ Office preview permits conversion beyond the normal read deadline and still has a bounded actionable timeout (1.5013ms)
+✔ leaving the component cancels both header and body reads without leaving spinners indefinitely (1.4377ms)
+✔ writes have no automatic deadline, cancellation or retries and still verify the account after parsing (1.039ms)
+✔ original download cannot start after an account change during its blob response (1.6648ms)
+✔ an already started original download survives ordinary navigation in the same account (1.4967ms)
+✔ failed watermarked export clears progress and allows the next download (1.2133ms)
+✔ an in-flight write may confirm after navigation but the departed component cannot send another write (1.2905ms)
+✔ a late error from preview A cannot clear the loading state of newly opened preview B (1.5363ms)
+✔ closing and reopening the same preview does not accept an older response for that file (1.0426ms)
+✔ a failed cloud chunk service does not block the complete original document (1.8939ms)
+✔ a late original cannot replace the text document currently being read (2.0777ms)
+✔ caller cancellation remains effective for read requests and rejects even if transport ignores abort (1.4216ms)
+✔ missing original download offers restore only for its active reader (true) (1.5813ms)
+✔ missing original download offers restore only for its active reader (false) (1.5461ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 117.7253

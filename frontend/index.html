@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="vendor/element-plus-2.14.7/index.css" />
   <link rel="stylesheet" href="vendor/fontawesome-free-6.4.0/css/all.min.css" />
   <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="company-knowledge.css" />
+  <link rel="stylesheet" href="company-knowledge.61433a3aeb63.css" />
   <link rel="stylesheet" href="h5-workbench.0f3497fb732d.css" />
   <link rel="stylesheet" href="navigation.7e3a97139c28.css" />
   <link rel="stylesheet" href="accounts.css" />
@@ -21,16 +21,17 @@
   <link rel="stylesheet" href="report-versions.css" />
   <link rel="stylesheet" href="assistant.94a69af9244b.css" />
   <link rel="stylesheet" href="workbench-theme.8ecce8fe6b2b.css" />
-  <link rel="stylesheet" href="company-knowledge-universe.css" />
-  <link rel="stylesheet" href="company-knowledge-glass.aeea9959486d.css" />
+  <link rel="stylesheet" href="company-knowledge-universe.56ace28c86c1.css" />
+  <link rel="stylesheet" href="company-knowledge-glass.9e1d6c588a44.css" />
   <link rel="stylesheet" href="collected-sources.f49f35a420e6.css">
   <link rel="stylesheet" href="knowledge-home-simple.9a74b8500377.css" />
   <link rel="stylesheet" href="knowledge-palette.b7864dd77a98.css" />
   <link rel="stylesheet" href="knowledge-typography.cfec97d3ca93.css" />
   <link rel="stylesheet" href="workflow-ux.1e3199a055e3.css" />
   <link rel="stylesheet" href="knowledge-usability.1d9a8b1ee4ed.css" />
-<link rel="stylesheet" href="knowledge-workspace.2785a7393d21.css" />
+<link rel="stylesheet" href="knowledge-workspace.bcc42e156b6c.css" />
   <link rel="stylesheet" href="project-workspace.f45947814ebe.css" />
+<link rel="stylesheet" href="knowledge-library-simple.b1aa65c5250b.css">
 </head>
 <body>
 <section id="app-startup" class="app-startup" role="status" aria-live="polite">
@@ -91,28 +92,34 @@
   </section>
   <el-container class="app-frame" :class="{'navigation-is-collapsed': navigationCollapsed}" v-else>
     <button v-if="navigationIsMobile && mobileNavOpen" class="sidebar-backdrop" tabindex="-1" type="button" aria-label="关闭导航遮罩" @click="closeMobileNavigation" @wheel.prevent></button>
-    <el-aside ref="sidebarElement" :width="navigationCollapsed ? '72px' : '248px'" class="sidebar" :class="{ 'mobile-nav-open': mobileNavOpen }" @keydown.esc="closeMobileNavigation" @keydown.tab="trapNavigationFocus">
+    <el-aside ref="sidebarElement" :width="navigationCollapsed ? '72px' : '248px'" class="sidebar sidebar-quark" :class="{ 'mobile-nav-open': mobileNavOpen }" @keydown.esc="closeMobileNavigation" @keydown.tab="trapNavigationFocus">
       <div class="sidebar-brand"><div v-show="!navigationCollapsed" class="sidebar-wordmark"><img src="logo.png" alt="观复咨询" class="sidebar-logo" /></div><span v-show="navigationCollapsed" class="sidebar-compact-brand" aria-label="观复咨询">观</span><button ref="sidebarMobileClose" type="button" class="sidebar-mobile-close" aria-label="关闭导航" @click="closeMobileNavigation"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
       <div id="sidebar-navigation" class="sidebar-navigation">
       <nav v-if="navigationCollapsed" class="sidebar-compact-links" aria-label="主导航"><button v-for="item in sidebarQuickLinks" :key="item.view" type="button" :aria-label="item.label" :title="item.label" :class="{'is-active':item.view === (isTaskWorkspace ? sidebarProjectView : activeView)}" :aria-current="item.view === (isTaskWorkspace ? sidebarProjectView : activeView) ? 'page' : undefined" @click="navigateFromSidebar(item.view)"><i :class="'fa-solid ' + item.icon" aria-hidden="true"></i></button></nav>
-      <el-menu v-if="!navigationCollapsed" id="primary-navigation" :default-active="isTaskWorkspace ? sidebarProjectView : activeView==='company-knowledge' &amp;&amp; knowledgeDepartment ? ({market:'knowledge-marketing',project:'knowledge-projects',policy:'knowledge-policies',expert:'knowledge-experts'})[knowledgeDepartment] || activeView : activeView" :default-openeds="['workbench','company-knowledge']" class="side-menu" @select="navigateFromSidebar">
-        <el-menu-item index="home"><i class="fa-solid fa-house" aria-hidden="true"></i><span>个人首页</span></el-menu-item>
-        <el-sub-menu index="workbench" class="research-nav-group" :class="{ 'section-is-current': activeView === 'workbench' }">
-          <template #title><button type="button" class="menu-section-link" aria-label="打开工作台概览" :aria-current="activeView === 'workbench' ? 'page' : undefined" @click.stop="navigateFromSidebar('workbench')"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i><span>工作台</span></button></template>
-          <el-menu-item index="due-diligence" class="due-diligence-nav" @keydown.enter.prevent.stop="navigateFromSidebar('due-diligence')" @keydown.space.prevent.stop="navigateFromSidebar('due-diligence')"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span>背调项目</span></el-menu-item>
-          <el-menu-item index="research" class="research-task-nav" @keydown.enter.prevent.stop="navigateFromSidebar('research')" @keydown.space.prevent.stop="navigateFromSidebar('research')"><i class="fa-solid fa-magnifying-glass-chart" aria-hidden="true"></i><span>研究项目</span></el-menu-item>
-          <el-menu-item index="ai-services" class="ai-services-nav" @keydown.enter.prevent.stop="navigateFromSidebar('ai-services')" @keydown.space.prevent.stop="navigateFromSidebar('ai-services')"><i class="fa-solid fa-microchip" aria-hidden="true"></i><span>AI 项目</span></el-menu-item>
-        </el-sub-menu>
-        <el-sub-menu index="company-knowledge" class="research-nav-group knowledge-nav-group" :class="{ 'section-is-current': activeView === 'company-knowledge' }">
-          <template #title><button type="button" class="menu-section-link" aria-label="打开公司知识库" :aria-current="activeView === 'company-knowledge' ? 'page' : undefined" @click.stop="knowledgeDepartmentEntry=null; switchView('company-knowledge'); $nextTick(() => $refs.knowledgeWorkspace?.openHome())"><i class="fa-solid fa-book-open" aria-hidden="true"></i><span>公司知识库</span></button></template>
-          <el-menu-item index="knowledge-marketing" :disabled="!!$refs.knowledgeWorkspace?.busy" @keydown.enter.prevent.stop="navigateFromSidebar('knowledge-marketing')" @keydown.space.prevent.stop="navigateFromSidebar('knowledge-marketing')"><i class="fa-solid fa-bullhorn" aria-hidden="true"></i><span>市场部</span></el-menu-item>
-          <el-menu-item index="knowledge-projects" :disabled="!!$refs.knowledgeWorkspace?.busy" @keydown.enter.prevent.stop="navigateFromSidebar('knowledge-projects')" @keydown.space.prevent.stop="navigateFromSidebar('knowledge-projects')"><i class="fa-solid fa-briefcase" aria-hidden="true"></i><span>项目部</span></el-menu-item>
-          <el-menu-item index="knowledge-policies" :disabled="!!$refs.knowledgeWorkspace?.busy" @keydown.enter.prevent.stop="navigateFromSidebar('knowledge-policies')" @keydown.space.prevent.stop="navigateFromSidebar('knowledge-policies')"><i class="fa-solid fa-file-lines" aria-hidden="true"></i><span>制度文件</span></el-menu-item>
-          <el-menu-item index="knowledge-experts" :disabled="!!$refs.knowledgeWorkspace?.busy" @keydown.enter.prevent.stop="navigateFromSidebar('knowledge-experts')" @keydown.space.prevent.stop="navigateFromSidebar('knowledge-experts')"><i class="fa-solid fa-user-tie" aria-hidden="true"></i><span>专家部资料</span></el-menu-item>
-        </el-sub-menu>
-        <el-menu-item v-if="h5Enabled" index="knowledge-h5"><i class="fa-solid fa-file-code" aria-hidden="true"></i><span>H5 制作</span></el-menu-item>
-        <el-menu-item v-if="currentUser?.role === 'admin'" index="accounts"><i class="fa-solid fa-users-gear" aria-hidden="true"></i><span>账号管理</span></el-menu-item>
-      </el-menu>
+      <nav v-if="!navigationCollapsed" id="primary-navigation" class="quark-nav" aria-label="主导航">
+        <button type="button" class="quark-nav-item" :class="{ active: activeView === 'home' }" @click="navigateFromSidebar('home')"><i class="fa-solid fa-house" aria-hidden="true"></i><span>个人首页</span></button>
+
+        <div class="quark-nav-group">
+          <button type="button" class="quark-nav-section" :class="{ active: activeView === 'workbench' }" @click="navigateFromSidebar('workbench')">研究工作台</button>
+          <button type="button" class="quark-nav-item" :class="{ active: isTaskWorkspace && sidebarProjectView === 'due-diligence' }" @click="navigateFromSidebar('due-diligence')"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span>背调项目</span></button>
+          <button type="button" class="quark-nav-item" :class="{ active: isTaskWorkspace && sidebarProjectView === 'research' }" @click="navigateFromSidebar('research')"><i class="fa-solid fa-magnifying-glass-chart" aria-hidden="true"></i><span>研究项目</span></button>
+          <button type="button" class="quark-nav-item" :class="{ active: isTaskWorkspace && sidebarProjectView === 'ai-services' }" @click="navigateFromSidebar('ai-services')"><i class="fa-solid fa-bolt" aria-hidden="true"></i><span>AI 项目</span></button>
+        </div>
+
+        <div class="quark-nav-group">
+          <button type="button" class="quark-nav-section" :class="{ active: activeView === 'company-knowledge' && !knowledgeDepartment && !knowledgeWorkView }" @click="knowledgeDepartmentEntry=null; knowledgeWorkEntry=null; knowledgeWorkView=''; switchView('company-knowledge'); $nextTick(() => $refs.knowledgeWorkspace?.openHome())">公司知识库</button>
+          <button type="button" class="quark-nav-item" :disabled="!!$refs.knowledgeWorkspace?.busy" :class="{ active: activeView === 'company-knowledge' && knowledgeWorkView === 'all' && !knowledgeDepartment }" @click="navigateFromSidebar('knowledge-all')"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span class="quark-nav-label">全部资料库</span><em v-if="knowledgeSidebarStats.total > 0" class="quark-nav-count">{{ knowledgeSidebarStats.total }}</em></button>
+          <button type="button" class="quark-nav-item is-sub" :disabled="!!$refs.knowledgeWorkspace?.busy" :class="{ active: activeView === 'company-knowledge' && knowledgeDepartment === 'market' }" @click="navigateFromSidebar('knowledge-marketing')"><span class="quark-nav-label">市场部</span></button>
+          <button type="button" class="quark-nav-item is-sub" :disabled="!!$refs.knowledgeWorkspace?.busy" :class="{ active: activeView === 'company-knowledge' && knowledgeDepartment === 'project' }" @click="navigateFromSidebar('knowledge-projects')"><span class="quark-nav-label">项目部</span></button>
+          <button type="button" class="quark-nav-item is-sub" :disabled="!!$refs.knowledgeWorkspace?.busy" :class="{ active: activeView === 'company-knowledge' && knowledgeDepartment === 'policy' }" @click="navigateFromSidebar('knowledge-policies')"><span class="quark-nav-label">制度文件</span></button>
+          <button type="button" class="quark-nav-item is-sub" :disabled="!!$refs.knowledgeWorkspace?.busy" :class="{ active: activeView === 'company-knowledge' && knowledgeDepartment === 'expert' }" @click="navigateFromSidebar('knowledge-experts')"><span class="quark-nav-label">专家资料</span></button>
+        </div>
+
+        <div class="quark-nav-group is-divided">
+          <button v-if="h5Enabled" type="button" class="quark-nav-item" :class="{ active: activeView === 'knowledge-h5' }" @click="navigateFromSidebar('knowledge-h5')"><i class="fa-solid fa-file-code" aria-hidden="true"></i><span>H5 制作</span></button>
+          <button v-if="currentUser?.role === 'admin'" type="button" class="quark-nav-item" :class="{ active: activeView === 'accounts' }" @click="navigateFromSidebar('accounts')"><i class="fa-solid fa-users-gear" aria-hidden="true"></i><span>账号管理</span></button>
+        </div>
+      </nav>
       </div>
       <section class="sidebar-account" aria-label="当前登录账号" @keydown.esc.stop="if (sidebarAccountOpen) { sidebarAccountOpen = false; $refs.sidebarAccountTrigger?.focus(); } else closeMobileNavigation()">
         <button ref="sidebarAccountTrigger" type="button" class="sidebar-account-trigger" :aria-label="'账号菜单：' + currentUser?.username" :aria-expanded="sidebarAccountOpen" aria-controls="sidebar-account-options" @click="sidebarAccountOpen = !sidebarAccountOpen">
@@ -128,7 +135,7 @@
     </el-aside>
 
     <el-container class="app-shell" :inert="navigationIsMobile && mobileNavOpen ? true : undefined" :class="{ 'company-knowledge-shell': activeView === 'company-knowledge', 'task-workspace-shell': isTaskWorkspace }">
-      <el-header height="auto" class="topbar compact-topbar">
+      <el-header v-if="activeView !== 'company-knowledge' || navigationIsMobile" height="auto" class="topbar compact-topbar">
         <button ref="navigationToggle" type="button" class="navigation-toggle" :aria-label="navigationIsMobile ? (mobileNavOpen ? '关闭导航' : '展开导航') : (sidebarCollapsed ? '展开侧边栏' : '收起侧边栏')" :title="navigationIsMobile ? '导航菜单' : (sidebarCollapsed ? '展开侧边栏' : '收起侧边栏')" :aria-expanded="navigationIsMobile ? mobileNavOpen : !sidebarCollapsed" aria-controls="sidebar-navigation" @click="toggleSidebar"><i :class="navigationIsMobile ? 'fa-solid fa-bars' : sidebarCollapsed ? 'fa-solid fa-angles-right' : 'fa-solid fa-angles-left'" aria-hidden="true"></i></button>
         <div class="compact-page-heading"><button v-if="knowledgeSection" type="button" @click="switchView('company-knowledge')">公司知识库</button><button v-else-if="isTaskWorkspace || ['research','ai-services'].includes(activeView)" type="button" @click="switchView('workbench')">工作台</button><span v-if="knowledgeSection || isTaskWorkspace || ['research','ai-services'].includes(activeView)" class="compact-page-separator" aria-hidden="true">/</span><h1>{{ pageTitle }}</h1></div>
       </el-header>
@@ -154,7 +161,7 @@
         <personal-home v-if="activeView === 'home'" :request="authFetch" :read="readJSON" :current-user="currentUser" :download="downloadArtifact" @navigate="switchView" @knowledge-action="openPointsAction" @filter-tasks="openHomeTaskFilter" @open-project="openHomeProject" @view-versions="report => openReportVersions({id:report.project_id, title:report.project_title}, report.artifact_type)"></personal-home>
         <points-center v-if="activeView === 'points'" :key="currentUser?.username" :request="authFetch" :current-user="currentUser" @action="openPointsAction"></points-center>
         <h5-workbench v-if="activeView === 'knowledge-h5' && h5Enabled" :key="token" :request="authFetch" :entry="h5Entry" @location="openH5Location"></h5-workbench>
-        <company-knowledge @open-points="switchView('points')" :department-entry="knowledgeDepartmentEntry" @department-change="knowledgeDepartment=$event" @generate-h5="openH5" @open-h5="openSavedH5" ref="knowledgeWorkspace" v-if="activeView === 'company-knowledge'" :projects="projects" :feedback="runAction" :operation-state="pendingActions"></company-knowledge>
+        <company-knowledge @open-points="switchView('points')" :department-entry="knowledgeDepartmentEntry" :work-entry="knowledgeWorkEntry" @work-change="knowledgeWorkView=$event" @stats-change="knowledgeSidebarStats=$event" @department-change="knowledgeDepartment=$event" @generate-h5="openH5" @open-h5="openSavedH5" ref="knowledgeWorkspace" v-if="activeView === 'company-knowledge'" :projects="projects" :feedback="runAction" :operation-state="pendingActions"></company-knowledge>
 
         <account-management v-if="activeView === 'accounts' && currentUser?.role === 'admin'" :request="authFetch" @session-invalidated="handleLogout"></account-management>
         <el-dialog v-model="taskCreateOpen" title="新建项目" width="min(860px, 94vw)" :close-on-click-modal="false" class="task-create-dialog">
@@ -572,12 +579,12 @@
 <script defer src="knowledge-document-viewer.484b01cd5d73.js"></script>
 <link rel="stylesheet" href="knowledge-note-editor.70b7481352b4.css">
 <script defer src="knowledge-note-editor.97e3f47133aa.js"></script>
-<script defer src="company-knowledge.e4f22c234e21.js"></script>
+<script defer src="company-knowledge.1cc4ae9a0940.js"></script>
 <script defer src="account-management.ae5818114371.js"></script>
 <script defer src="personal-home.22fbfc96f058.js"></script>
 <script defer src="report-versions.js"></script>
 <script defer src="project-workspace.5862f06db460.js"></script>
-<script defer src="script.365601628541.js"></script>
+<script defer src="script.1b52ccaab73f.js"></script>
 </body>
 </html>
 

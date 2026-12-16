@@ -47,7 +47,7 @@ const researchAppOptions = {
       authForm: { username: '', password: '', confirm_password: '', invitation: '' },
       inviteStatus: '', inviteValid: false, inviteChecking: false, inviteRequestId: 0,
       passwordOpen: false, passwordLoading: false, passwordForm: { current_password: '', new_password: '', confirm_password: '' },
-      knowledgeDepartment:'', knowledgeDepartmentEntry:null, knowledgeActionSequence:0,
+      knowledgeDepartment:'', knowledgeDepartmentEntry:null, knowledgeWorkView:'', knowledgeWorkEntry:null, knowledgeSidebarStats:{total:0,mine:0,favorites:0,failed:0}, knowledgeActionSequence:0,
       activeView: 'home', sidebarCollapsed: readSidebarPreference(), navigationIsMobile: typeof window !== 'undefined' && window.innerWidth <= 960, sidebarAccountOpen: false, mobileNavOpen: false, taskCreateOpen: false, projects: [], projectSummary: {}, projectMeta: {}, projectDetails: {}, artifactsByProject: {}, sourcesByProject: {}, traceByProject: {},
       collectedSourcesOpen: false, collectedSourcesProject: null, collectedSourcesRows: [], collectedSourcesLoading: false,
       collectedSourcesError: '', collectedSourcesLoadedAt: '', collectedSourceQuery: '', collectedSourceType: '', collectedSourceFilter: '',
@@ -94,7 +94,7 @@ const researchAppOptions = {
     };
   },
   computed: {
-    navigationCollapsed() { return this.sidebarCollapsed && !this.navigationIsMobile; },
+    navigationCollapsed() { return this.activeView !== 'company-knowledge' && this.sidebarCollapsed && !this.navigationIsMobile; },
     sidebarQuickLinks() {
       const links = [
         {view:'home',label:'个人首页',icon:'fa-house'}, {view:'workbench',label:'工作台',icon:'fa-folder-tree'},
@@ -273,6 +273,7 @@ const researchAppOptions = {
       this.navigationIsMobile = mobile;
     },
     toggleSidebar() {
+      if(this.activeView==='company-knowledge'&&!this.navigationIsMobile)return;
       this.sidebarAccountOpen = false;
       if (this.navigationIsMobile) {
         this.mobileNavOpen = !this.mobileNavOpen;
@@ -641,10 +642,21 @@ const researchAppOptions = {
     openKnowledgeDepartment(department) {
       if(!['market','project','policy','expert'].includes(department))return;
       if(this.$refs?.knowledgeWorkspace?.busy){ElementPlus.ElMessage.info('请先停止当前回答，再切换部门资料。');return;}
+      this.knowledgeWorkView=''; this.knowledgeWorkEntry=null;
       this.knowledgeDepartmentEntry={department,request:Date.now()};this.switchView('company-knowledge');
+    },
+    openKnowledgeWork(scope) {
+      if(!['all','mine','favorites','failed'].includes(scope))return;
+      if(this.$refs?.knowledgeWorkspace?.busy){ElementPlus.ElMessage.info('请先停止当前回答，再切换知识库视图。');return;}
+      this.knowledgeDepartment=''; this.knowledgeDepartmentEntry=null;
+      this.knowledgeWorkView=scope==='all'?'':scope;
+      this.knowledgeWorkEntry={scope,request:Date.now()};
+      this.switchView('company-knowledge');
     },
     switchView(view, {reloadProjects = true} = {}) {
       if(view.startsWith('knowledge-department-')){this.openKnowledgeDepartment(view.slice('knowledge-department-'.length));return;}
+      const workScope=({'knowledge-all':'all','knowledge-mine':'mine','knowledge-favorites':'favorites','knowledge-failed':'failed'})[view];
+      if(workScope){this.openKnowledgeWork(workScope);return;}
       const department=({'knowledge-marketing':'market','knowledge-projects':'project','knowledge-policies':'policy','knowledge-experts':'expert'})[view];
       if(department){this.openKnowledgeDepartment(department);return;}
       if(view==='knowledge-public')view='company-knowledge';
@@ -654,9 +666,10 @@ const researchAppOptions = {
       if (view === 'submit') { this.taskCreateOpen = true; this.mobileNavOpen = false; return; }
       this.taskCreateOpen = false;
       if (view === 'due-diligence') view = 'tasks';
-      if (view !== 'company-knowledge') this.knowledgeDepartmentEntry=null;
+      if (view !== 'company-knowledge') { this.knowledgeDepartmentEntry=null; this.knowledgeWorkEntry=null; this.knowledgeWorkView=''; }
       if (this.activeView !== view) this.taskPage = 1;
       this.activeView = view; this.mobileNavOpen = false; localStorage.setItem('activeView', view);
+      if (typeof history !== 'undefined' && history.replaceState) { try { const keepHash = view === 'company-knowledge' && typeof location !== 'undefined' && location.hash.startsWith('#view=company-knowledge&'); if (!keepHash) history.replaceState(null, '', '#view=' + view); } catch {} }
       this.$nextTick?.(() => {
         if (this.activeView === view && this.isTaskListView) this.$refs?.taskTable?.setScrollLeft?.(0);
       });

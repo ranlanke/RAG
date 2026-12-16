@@ -1,0 +1,43 @@
+✔ department and existing category filters combine while total library remains complete (140.574ms)
+✔ department entry stays fixed while a global department filter remains selectable (3.4145ms)
+✔ department creation is pinned to its entry while global creation and existing settings stay selectable (2.1468ms)
+✔ returning home cancels stale department history and survives late initialization (1.3926ms)
+✔ department creation and nested upload inherit attribution without replacing original form fields (1.5768ms)
+✔ total-library new root uploads require attribution before any request is made (18.1929ms)
+✔ department ask resolves explicit readable sources and returns to the original department (1.8969ms)
+✔ empty department cannot open an unrestricted chat and switching department clears prior selections (2.2437ms)
+✔ clearing explicit department evidence cannot silently submit an all-library question (26.8014ms)
+✔ home and experience keep their existing global scope (1.4971ms)
+✔ late initialization cannot reapply a department after the user returns to the total catalogue (1.6606ms)
+✔ department navigation during a slow status request survives initialization without restoring an old view (11.6591ms)
+✔ initialization after department navigation refreshes conversation titles without restoring an unrelated scope (1.7417ms)
+✔ knowledge desktop sidebar stays expanded despite a saved collapsed preference (8.6045ms)
+✔ other desktop workspaces retain their existing collapse preference (0.073ms)
+✔ knowledge mobile navigation can still open and close (0.0506ms)
+✔ loading feedback distinguishes the first catalogue read from refreshes with existing data (0.042ms)
+✔ directory navigation preserves sibling order and nests children under their actual parent (2.2232ms)
+✔ navigation excludes other projects, missing parents and disconnected cycles (0.08ms)
+✔ duplicate folder IDs cannot cause repeated rendering or infinite traversal (0.0694ms)
+✔ global library has no project directory navigation (0.0515ms)
+✔ independent file pagination is unaffected by the project page (2.7478ms)
+✔ library project rows do not consume the independent files page (0.1514ms)
+✔ business categories use persisted research_type while legacy single-target projects remain available (26.7346ms)
+✔ metadata errors are visible in all projects and never silently assigned to another category (2.7065ms)
+✔ a late metadata response cannot populate the next account (2.0538ms)
+✔ one primary business type and multiple focus areas create exactly one server project through the existing endpoint (3.2101ms)
+✔ AI application drafts never call a server endpoint, retain their type when reopened and remain account scoped (119.336ms)
+✔ project details expand on the unified list and category navigation does not force a workflow stage (1.5688ms)
+✔ category switches filter the loaded list without list or progress requests, while returning from another page refreshes (1.234ms)
+✔ project refresh retains rows and accessible pending state without a top banner; errors and write feedback remain visible (2.1595ms)
+✔ periodic refresh still discovers new projects and reads their category without navigating (1.3028ms)
+✔ business type constrains new reports and unsupported or forged combinations cannot submit a server project (1.2035ms)
+✔ CA, VC and post-investment save only browser drafts and stay in their own category after reload (1.2642ms)
+✔ business filters retain all associated reports and previously saved combinations (1.6774ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 352.8316

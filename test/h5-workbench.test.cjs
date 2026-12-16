@@ -47,8 +47,10 @@ test('completed titles open the independent reader; other records show progress'
   await h5.component.methods.openRecord.call(ctx,{id:'stopped',state:'failed'});
   assert.deepEqual(calls,[['reader','done'],['progress','stopped']]);
   const fs=require('node:fs');const html=fs.readFileSync(require('node:path').join(__dirname,'../frontend/index.html'),'utf8');
-  const menu=html.indexOf('index="knowledge-h5"');
-  assert.ok(menu>html.indexOf('</el-sub-menu>',html.indexOf('<el-sub-menu index="company-knowledge"')));
+  const menu=html.indexOf("@click=\"navigateFromSidebar('knowledge-h5')\"");
+  assert.ok(menu>0);
+  const knowledge=html.indexOf("navigateFromSidebar('knowledge-experts')");
+  assert.ok(menu>knowledge && html.slice(knowledge,menu).includes('</div>'));
   assert.ok(h5.component.template.includes('生成已暂停') || h5.component.methods.stateLabel({state:'failed'})==='生成已暂停，进度保留');
 });
 

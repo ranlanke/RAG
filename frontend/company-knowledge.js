@@ -31,45 +31,49 @@ const KnowledgeFailureActions = {
 // Keep document permissions and mutations in the existing parent methods.
 const KnowledgeFileMenu = {
   props: { doc: Object, canMove: Boolean, canCopy: Boolean, deleteBusy: Boolean, h5Enabled: Boolean },
-  emits: ['move', 'manage', 'remove', 'copy', 'cut', 'history', 'h5'],
-  template: `<el-dropdown ref="actions" v-if="(doc?.can_manage || (h5Enabled && doc?.can_read && /^(PDF|DOCX|TXT|MD|PNG|JPG|JPEG|WEBP)$/.test(doc.format))) && doc.state !== 'failed'" trigger="click" placement="bottom-end" popper-class="ckb-file-action-menu">
+  emits: ['move', 'manage', 'remove', 'copy', 'cut', 'history', 'h5', 'copy-link'],
+  template: `<el-dropdown ref="actions" v-if="doc && doc.state !== 'failed'" trigger="click" placement="bottom-end" popper-class="ckb-file-action-menu">
     <button type="button" class="ckb-file-more" :disabled="deleteBusy" :aria-label="'更多操作：' + doc.title" @keydown.esc.stop.prevent="$refs.actions.handleClose()" @click.stop @dblclick.stop>更多<i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
     <template #dropdown><el-dropdown-menu>
+      <el-dropdown-item :aria-label="'复制链接：' + doc.title" @click="$emit('copy-link', doc)"><i class="fa-solid fa-link" aria-hidden="true"></i>复制链接</el-dropdown-item>
       <el-dropdown-item v-if="h5Enabled && doc.can_read && /^(PDF|DOCX|TXT|MD|PNG|JPG|JPEG|WEBP)$/.test(doc.format)" :disabled="!doc.has_original" :aria-label="(doc.has_original ? '生成 H5：' : '生成 H5，需补传原件：') + doc.title" @click="doc.has_original && $emit('h5', doc)"><i class="fa-solid fa-file-code" aria-hidden="true"></i>{{ doc.has_original ? '生成 H5' : '生成 H5（需补传原件）' }}</el-dropdown-item>
-      <el-dropdown-item :disabled="!canCopy" @click="$emit('copy', doc)">复制</el-dropdown-item>
-      <el-dropdown-item :disabled="!canCopy" @click="$emit('cut', doc)">剪切</el-dropdown-item>
+      <el-dropdown-item v-if="doc.can_manage" :disabled="!canCopy" @click="$emit('copy', doc)">复制</el-dropdown-item>
+      <el-dropdown-item v-if="doc.can_manage" :disabled="!canCopy" @click="$emit('cut', doc)">剪切</el-dropdown-item>
       <el-dropdown-item v-if="doc.can_history" @click="$emit('history', doc)">历史版本</el-dropdown-item>
       <el-dropdown-item v-if="canMove" :aria-label="'移动资料：' + doc.title" @click="$emit('move', doc)"><i class="fa-solid fa-folder-open" aria-hidden="true"></i>移动到…</el-dropdown-item>
-      <el-dropdown-item :aria-label="'管理资料：' + doc.title" @click="$emit('manage', doc)"><i class="fa-solid fa-sliders" aria-hidden="true"></i>文件设置</el-dropdown-item>
-      <el-dropdown-item divided class="ckb-file-menu-danger" :aria-label="'删除资料：' + doc.title" @click="$emit('remove', doc)"><i class="fa-regular fa-trash-can" aria-hidden="true"></i>删除文件</el-dropdown-item>
+      <el-dropdown-item v-if="doc.can_manage" :aria-label="'管理资料：' + doc.title" @click="$emit('manage', doc)"><i class="fa-solid fa-sliders" aria-hidden="true"></i>文件设置</el-dropdown-item>
+      <el-dropdown-item v-if="doc.can_manage" divided class="ckb-file-menu-danger" :aria-label="'删除资料：' + doc.title" @click="$emit('remove', doc)"><i class="fa-regular fa-trash-can" aria-hidden="true"></i>删除文件</el-dropdown-item>
     </el-dropdown-menu></template>
   </el-dropdown>`,
 };
 const CompanyKnowledge = {
   mixins: typeof KnowledgePointsReader !== 'undefined' ? [KnowledgePointsReader] : [],
-  components: { KnowledgePasteProgress, KnowledgeUploadProgressRow, KnowledgeFileMenu, KnowledgeFailureActions, KnowledgeSheetViewer: typeof window !== 'undefined' ? window.KnowledgeSheetViewer : {}, KnowledgeNoteEditor: typeof window !== 'undefined' ? window.KnowledgeNoteEditor : {}, KnowledgeThumbnail, KnowledgeFileArtwork, KnowledgeFolderArtwork, KnowledgeGlassSurface: typeof window !== 'undefined' ? window.KnowledgeGlassSurface : {}, KnowledgeDocumentViewer: typeof window !== 'undefined' ? window.KnowledgeDocumentViewer : {}, KnowledgePdfViewer: typeof window !== 'undefined' ? window.KnowledgePdfViewer : {} },
-  emits: ['department-change','open-points'],
-  props: { departmentEntry: {type:Object, default:null}, projects: { type: Array, default: () => [] },
+  components: { KnowledgeNoteInteractions: typeof window !== 'undefined' ? window.KnowledgeNoteInteractions : {}, KnowledgePasteProgress, KnowledgeUploadProgressRow, KnowledgeFileMenu, KnowledgeFailureActions, KnowledgeSheetViewer: typeof window !== 'undefined' ? window.KnowledgeSheetViewer : {}, KnowledgeNoteEditor: typeof window !== 'undefined' ? window.KnowledgeNoteEditor : {}, KnowledgeThumbnail, KnowledgeFileArtwork, KnowledgeFolderArtwork, KnowledgeGlassSurface: typeof window !== 'undefined' ? window.KnowledgeGlassSurface : {}, KnowledgeDocumentViewer: typeof window !== 'undefined' ? window.KnowledgeDocumentViewer : {}, KnowledgePdfViewer: typeof window !== 'undefined' ? window.KnowledgePdfViewer : {} },
+  emits: ['department-change','work-change','stats-change','open-points','toggle-sidebar','generate-h5','open-h5'],
+  props: { departmentEntry: {type:Object, default:null}, workEntry: {type:Object, default:null}, sidebarCollapsed: {type:Boolean, default:false}, projects: { type: Array, default: () => [] },
     feedback: {type:Function, default:null}, operationState:{type:Object, default:() => ({})} },
   data() {
     return {
       fileClipboard:null,pasteRequest:null,clipboardBusy:false,pasteTasks:[],pasteResults:{},documentDeleteIds:[],fileContext:null,fileContextAnchor:null,fileContextCloser:null,
       versionOpen:false,versionLoading:false,versionTitle:'',versionRows:[],versionError:'',versionSequence:0,uploadRequestIds:new Map(),
       uploadBatchDestination:null,uploadXHR:null,uploadCurrent:null,uploadStopped:false,uploadLeaveGuard:null,readerMediaTimer:null,readerMediaWake:null,readerMediaMessage:'',readerImageZoom:100,
-      departmentEntryApplied:false, fixedDepartmentContext:false, departmentFilter: '', departmentOptions: [{id:'market',label:'市场部'},{id:'project',label:'项目部'},{id:'policy',label:'制度文件'},{id:'expert',label:'专家资料'}],
+      departmentEntryApplied:false, workEntryApplied:false, fixedDepartmentContext:false, departmentFilter: '', departmentOptions: [{id:'market',label:'市场部'},{id:'project',label:'项目部'},{id:'policy',label:'制度文件'},{id:'expert',label:'专家资料'}],
       retryTrackingIds: [], retryReceiptsExpanded: false, projectCreationDepartment: '',
+      fileTypeFilter: '', permissionFilter: '', personFilter: '', batchDepartmentTarget: '', batchDepartmentBusy: false, filterDrawerOpen: false, detailDrawerDoc: null, detailDrawerReviewBusy: false,
+      memberDirectory: [], sortDir: 'desc', workspaceDragDepth: 0, pendingDeepLinkDocId: '',
+      pinnedProjectIds: [], visitedProjectIds: [], silentRefreshing: false, kbShortcutListener: null,
       uploadTargetProjectId: '', uploadTargetFolderId: '', reuploadContext:null, moveOpen: false, moveDoc: null, moveProjectId: '', moveFolderId: '', moveBusy: false, moveError: '',
       catalogueMutation:0,catalogueRefreshQueued:false,noteDeleting:false,noteEditorId: '', noteDrafts: [], notesLoading: false, notesSequence: 0, noteError: '', noteCreating: false,
       searchMode: 'metadata', contentMatches: [], contentTotal: 0, contentPage: 1, contentBusy: false, contentError: '', contentSearched: false, searchSequence: 0, readerLocation: null, readerFind: '', readerFocus: false, locating: false, quickCapture: false, captureTitle: '', captureScene: '', captureMethod: '',
-      projectDirectories: [], projectFolders: [], projectLoading: false, projectError: '', projectDisplay: 'projects', activeProjectId: '', activeFolderId: '', openingDirectoryId: '', directoryTimer: null, projectEditorOpen: false, editingProject: null, projectSaving: false, projectForm: {}, folderEditorOpen: false, editingFolder: null, folderName: '', folderSaving: false, folderError: '',
+      projectDirectories: [], projectFolders: [], projectLoading: false, projectError: '', projectDisplay: 'projects', activeProjectId: '', activeFolderId: '', openingDirectoryId: '', directoryTimer: null, projectEditorOpen: false, editingProject: null, projectSaving: false, projectDeleting: false, projectForm: {}, folderEditorOpen: false, editingFolder: null, folderName: '', folderSaving: false, folderError: '',
       theme: 'light', motionPaused: true, libraryLayout: 'list', tabIndicatorStyle: { opacity: 0 },
       selectedProjectIds: [], selectedFolderIds: [], selectionBusy: false, selectionSequence: 0, returnLocation: null, scopeFilesExpanded:false,
       downloadProgress: {}, readerSheet:null,readerOriginalCode:'',restoringOriginal:false, readerBlob: null, readerSearchQuery:'',readerSearchStatus:'',readerSearchIndex:0,readerHasMore:false,readerOriginalFind:'',readerExcerptError:'',readerOriginalError:'', readerMode: 'original', readerTrace: '', readerOriginalLoading: false, chatAtBottom: true,
-      auditOpen: false, auditLoading: false, auditDeleting: '', auditCanDelete: false, auditRetentionDays: 10, auditEvents: [], auditTotal: 0, auditPage: 1, auditScope: {}, auditError: '', auditSequence: 0,
+      auditOpen: false, auditLoading: false, auditDeleting: '', auditCanDelete: false, auditRetentionDays: 10, auditEvents: [], auditTotal: 0, auditPage: 1, auditScope: {}, auditQuery: '', auditError: '', auditSequence: 0,
       tagFilter: '', dateFrom: '', dateTo: '', dateField: 'created_at', libraryIntent: '',
       caseCategories: ['项目经验', '案例复盘', '方法与模板', '培训分享', '现场照片', '手稿笔记', '影音随记'],
       allCategories: ['项目原件', '研究成果', '访谈纪要', '行业资料', '项目经验', '案例复盘', '方法与模板', '培训分享', '现场照片', '手稿笔记', '影音随记'],
-      viewRestored: false, restoringView: false, libraryPage: 1, libraryPageSize: 10, projectPreview: {id:'', pendingId:'', pinned:false, blockedUntil:0, rearmOnMove:false, x:null, y:null, cursorX:null, cursorY:null, reference:null, openTimer:null, closeTimer:null}, advancedFiltersOpen: false, homeActivityTab: 'updated', homeSearch: '', recycleOpen: false, recycleLoading: false, recycleError: '', recycleItems: [], recyclePage: 1, recycleTotal: 0, recycleBusy: '', homeQuestion: '', sortOrder: 'updated', readingHistory: [], recentUploadIds: [], mode: 'home', projectFilter: '', industryFilter: '', statusFilter: '', reviewFilter: '', selectedIds: [], pollClock: null, readerUrl: '', readerLoading: false, readerError: '', readerTotal: 0, previewPage: 1, readerPDFPages: 0, uploadBusy: false, uploadError: '', uploadResults: [], editingDoc: null, metadataOpen: false, uploadForm: { project: '', industry: '', category: '项目原件', review: '待复核', confidentiality: 'internal', visibility: 'members', readersText: '', tagsText: '', description: '' }, query: '', category: '全部资料', space: 'all', favoritesOnly: false, mineOnly: false,
+      viewRestored: false, restoringView: false, libraryPage: 1, libraryPageSize: 20, rootFilePage: 1, pageJumpInput: '', projectPreview: {id:'', pendingId:'', pinned:false, blockedUntil:0, rearmOnMove:false, x:null, y:null, cursorX:null, cursorY:null, reference:null, openTimer:null, closeTimer:null}, advancedFiltersOpen: false, homeActivityTab: 'updated', homeSearch: '', recycleOpen: false, recycleLoading: false, recycleError: '', recycleItems: [], recyclePage: 1, recycleTotal: 0, recycleBusy: '', recycleQuery: '', recycleCanPurge: false, homeQuestion: '', sortOrder: 'updated', readingHistory: [], recentUploadIds: [], mode: 'home', projectFilter: '', industryFilter: '', statusFilter: '', reviewFilter: '', selectedIds: [], pollClock: null, readerUrl: '', readerLoading: false, readerError: '', readerTotal: 0, previewPage: 1, readerPDFPages: 0, uploadBusy: false, uploadError: '', uploadResults: [], editingDoc: null, metadataOpen: false, uploadForm: { project: '', industry: '', category: '项目原件', review: '待复核', confidentiality: 'internal', visibility: 'members', readersText: '', tagsText: '', description: '' }, query: '', category: '全部资料', space: 'all', favoritesOnly: false, mineOnly: false,
       favorites: [], readerOpen: false, selectedDoc: null, readerPage: 0,
       uploadOpen: false, stagedFiles: [], draft: '', scope: 'all', chatScope: 'accessible', messages: [],
       chatSessionId: '', chatSessions: [], chatSessionsLoading: false, chatSessionsLoaded: false, chatSessionsError: '', chatSessionsSequence: 0, chatHasMore: false, chatHistoryBusy: false, chatGeneration: 0,
@@ -111,6 +115,7 @@ const CompanyKnowledge = {
         : `当前显示 ${loaded} 个检索依据片段`;
     },
     catalogueLoading() { return this.loading || (this.mode === 'cases' && this.notesLoading); },
+    catalogueInitialLoading() { return this.catalogueLoading && !this.documentPage; },
     libraryEmptyMessage() {
       if (this.catalogueLoading) return '正在加载资料…';
       if (this.query.trim()) return '未找到匹配的资料，请更换关键词或清空搜索。';
@@ -161,9 +166,40 @@ const CompanyKnowledge = {
     myExperienceNotes() { return this.noteDrafts.filter(note=>this.projectDirectories.some(p=>p.id===note.project_id&&p.owner===this.service.username&&this.caseCategories.includes(p.category))); },
     myExperienceCount() { const ids=new Set(this.myExperienceNotes.map(note=>note.id));return this.myExperienceNotes.length+this.collectionDocuments.filter(doc=>doc.is_owner&&(!doc.note_id||!ids.has(doc.note_id))).length; },
     publishedNoteDocuments() { return Object.fromEntries(this.collectionDocuments.filter(doc=>doc.note_id&&doc.can_read&&doc.is_current!==0).map(doc=>[doc.note_id,doc])); },
+    effectivePersonFilter() {
+      if (this.personFilter === '__mine__') return this.service?.username || '';
+      if (this.personFilter) return this.personFilter;
+      if (this.mineOnly) return this.service?.username || '';
+      return '';
+    },
+    personFilterOptions() {
+      const me = this.service?.username || '';
+      const names = new Set();
+      for (const p of this.collectionProjects) {
+        if (p.owner && p.owner !== me && p.owner !== '系统归档') names.add(p.owner);
+      }
+      for (const d of this.collectionDocuments) {
+        for (const n of [d.uploaded_by, d.owner, d.created_by]) {
+          if (n && n !== me && n !== '系统归档') names.add(n);
+        }
+      }
+      if (this.currentCollection === 'experience') {
+        for (const n of this.noteDrafts) {
+          if (n.created_by && n.created_by !== me && n.created_by !== '系统归档') names.add(n.created_by);
+        }
+      }
+      return [...names].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    },
     visibleNoteDrafts() {
       if(this.currentCollection!=='experience'||this.favoritesOnly)return [];
-      const keyword=this.query.trim().toLowerCase();return (this.mineOnly?this.myExperienceNotes:this.noteDrafts).filter(note=>(this.category==='全部资料'||this.projectDirectories.some(p=>p.id===note.project_id&&p.category===this.category))&&(!this.activeProjectId||note.project_id===this.activeProjectId&&(this.directorySearchActive?this.directoryFolderScope.has(note.folder_id||''):(note.folder_id||'')===this.activeFolderId))&&(!this.statusFilter||this.statusFilter==='failed'&&note.index_state==='failed')&&(!keyword||note.title.toLowerCase().includes(keyword)));
+      const keyword=this.query.trim().toLowerCase();
+      const target=this.effectivePersonFilter;
+      return this.noteDrafts.filter(note=>
+        (!target || note.created_by===target || (target===this.service.username && this.projectDirectories.some(p=>p.id===note.project_id&&p.owner===target))) &&
+        (this.category==='全部资料'||this.projectDirectories.some(p=>p.id===note.project_id&&p.category===this.category)) &&
+        (!this.activeProjectId||note.project_id===this.activeProjectId&&(this.directorySearchActive?this.directoryFolderScope.has(note.folder_id||''):(note.folder_id||'')===this.activeFolderId)) &&
+        (!this.statusFilter||this.statusFilter==='failed'&&note.index_state==='failed') &&
+        (!keyword||note.title.toLowerCase().includes(keyword)));
     },
     metadataCategoryOptions() { const experience = this.editingDoc ? this.caseCategories.includes(this.editingDoc.category) : this.currentCollection === 'experience'; return this.allCategories.filter(category => this.caseCategories.includes(category) === experience); },
     projectEditorIsCase() { return this.editingProject ? this.caseCategories.includes(this.editingProject.category) : this.mode === 'cases'; },
@@ -175,42 +211,147 @@ const CompanyKnowledge = {
       { key: 'templates', label: '方法模板', caption: '从已有方法出发', count: this.readableDocuments.filter(doc => doc.category === '方法与模板').length, unit: '份模板', icon: 'fa-copy' },
     ]; },
     activeProject() { return this.projectDirectories.find(project => project.id === this.activeProjectId) || null; },
-    directorySearchActive() { return !!(this.query || this.tagFilter || this.dateFrom || this.dateTo || this.statusFilter || this.reviewFilter || this.favoritesOnly); },
+    detailDrawerLiveDoc() { if (!this.detailDrawerDoc?.id) return null; return this.documents.find(doc => doc.id === this.detailDrawerDoc.id) || this.detailDrawerDoc; },
+    workFilterValue() {
+      if (this.favoritesOnly) return 'favorites';
+      if (this.statusFilter === 'failed') return 'failed';
+      return '';
+    },
+    activeFilterCount() {
+      return [
+        !this.fixedDepartmentContext && this.mode !== 'cases' && this.departmentFilter,
+        this.personFilter || (this.mineOnly ? '__mine__' : ''),
+        this.favoritesOnly || this.statusFilter === 'failed',
+        this.industryFilter, this.reviewFilter, this.fileTypeFilter, this.permissionFilter, this.tagFilter,
+        this.dateFrom || this.dateTo,
+      ].filter(Boolean).length;
+    },
+    homeShortcutProjects() {
+      const list = [...this.collectionProjects];
+      const pinOrder = new Map(this.pinnedProjectIds.map((id, idx) => [id, idx]));
+      const visitOrder = new Map(this.visitedProjectIds.map((id, idx) => [id, idx]));
+      const isTestProject = p => /测试|\btest\d*\b|qa测试|demo/i.test(String(p?.name || ''));
+      const ts = p => Date.parse(p.updated_at || p.modified_at || p.created_at || '') || 0;
+      list.sort((a, b) => {
+        const aPin = pinOrder.has(a.id) ? 0 : 1;
+        const bPin = pinOrder.has(b.id) ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+        if (aPin === 0) return pinOrder.get(a.id) - pinOrder.get(b.id);
+        const aVis = visitOrder.has(a.id) ? 0 : 1;
+        const bVis = visitOrder.has(b.id) ? 0 : 1;
+        if (aVis !== bVis) return aVis - bVis;
+        if (aVis === 0) return visitOrder.get(a.id) - visitOrder.get(b.id);
+        const aScore = ((a.document_count || 0) > 0 ? 0 : 2) + (isTestProject(a) ? 1 : 0);
+        const bScore = ((b.document_count || 0) > 0 ? 0 : 2) + (isTestProject(b) ? 1 : 0);
+        if (aScore !== bScore) return aScore - bScore;
+        return ts(b) - ts(a);
+      });
+      return list.slice(0, 20).map(p => ({ ...p, _pinned: pinOrder.has(p.id), _recent: !pinOrder.has(p.id) && visitOrder.has(p.id) }));
+    },
+    departmentAssetStats() {
+      const libDocs = this.documents.filter(doc => !this.caseCategories.includes(doc.category));
+      const libProjects = this.projectDirectories.filter(p => !this.caseCategories.includes(p.category));
+      const total = libDocs.length;
+      const palette = { market: '#2563eb', project: '#f59e0b', policy: '#10b981', expert: '#8b5cf6', unassigned: '#94a3b8' };
+      const counts = { market: 0, project: 0, policy: 0, expert: 0, unassigned: 0 };
+      const projCounts = { market: 0, project: 0, policy: 0, expert: 0, unassigned: 0 };
+      for (const doc of libDocs) {
+        const dep = this.itemDepartment(doc);
+        if (dep && Object.prototype.hasOwnProperty.call(counts, dep)) counts[dep]++;
+        else counts.unassigned++;
+      }
+      for (const proj of libProjects) {
+        const dep = proj.department || '';
+        if (dep && Object.prototype.hasOwnProperty.call(projCounts, dep)) projCounts[dep]++;
+        else projCounts.unassigned++;
+      }
+      const departments = this.departmentOptions.map(opt => ({
+        id: opt.id,
+        label: opt.label,
+        count: counts[opt.id],
+        projects: projCounts[opt.id],
+        color: palette[opt.id],
+        percent: total ? Math.round((counts[opt.id] / total) * 100) : 0,
+      }));
+      const rows = [
+        ...departments,
+        ...(counts.unassigned > 0 ? [{ id: 'unassigned', label: '待归类', count: counts.unassigned, projects: projCounts.unassigned, color: palette.unassigned, percent: total ? Math.round((counts.unassigned / total) * 100) : 0 }] : []),
+      ];
+      return { total, projectTotal: libProjects.length, unassigned: counts.unassigned, departments, rows };
+    },
+    directorySearchActive() { return !!(this.query || this.tagFilter || this.dateFrom || this.dateTo || this.statusFilter || this.reviewFilter || this.fileTypeFilter || this.permissionFilter || this.effectivePersonFilter || this.favoritesOnly); },
     showingProjects() { return this.searchMode !== 'content' && this.projectDisplay === 'projects' && !this.activeProjectId && !this.libraryIntent; },
+    projectDirectoryNavigation() {
+      if (!this.activeProject) return [];
+      const children = new Map();
+      for (const folder of this.projectFolders) {
+        if (folder.project_id !== this.activeProjectId) continue;
+        const parent = folder.parent_id || '';
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(folder);
+      }
+      const rows = [], seen = new Set(), pending = (children.get('') || []).slice().reverse().map(folder => ({folder, depth: 0}));
+      while (pending.length) {
+        const row = pending.pop();
+        if (seen.has(row.folder.id)) continue;
+        seen.add(row.folder.id); rows.push(row);
+        for (const folder of (children.get(row.folder.id) || []).slice().reverse()) pending.push({folder, depth: row.depth + 1});
+      }
+      return rows;
+    },
     directoryBreadcrumbs() { const result = []; let id = this.activeFolderId; const seen = new Set(); while (id && !seen.has(id)) { seen.add(id); const folder = this.projectFolders.find(item => item.id === id && item.project_id === this.activeProjectId); if (!folder) break; result.unshift(folder); id = folder.parent_id; } return result; },
     directoryFolderScope() {
       const children=new Map();for(const folder of this.projectFolders)if(folder.project_id===this.activeProjectId){if(!children.has(folder.parent_id))children.set(folder.parent_id,[]);children.get(folder.parent_id).push(folder.id);}
       const ids=new Set(),pending=[this.activeFolderId||''];while(pending.length){const id=pending.pop();if(ids.has(id))continue;ids.add(id);pending.push(...(children.get(id)||[]));}return ids;
     },
     visibleFolders() {
-      if(!this.activeProjectId||this.tagFilter||this.dateFrom||this.dateTo||this.statusFilter||this.reviewFilter||this.favoritesOnly)return [];
-      const keyword=this.query.trim().toLowerCase();return this.projectFolders.filter(folder=>folder.project_id===this.activeProjectId&&(keyword?folder.id!==this.activeFolderId&&this.directoryFolderScope.has(folder.id)&&folder.name.toLowerCase().includes(keyword):folder.parent_id===this.activeFolderId));
+      if(!this.activeProjectId||this.tagFilter||this.dateFrom||this.dateTo||this.statusFilter||this.reviewFilter||this.fileTypeFilter||this.permissionFilter||this.favoritesOnly)return [];
+      const keyword=this.query.trim().toLowerCase();
+      const target=this.effectivePersonFilter;
+      return this.projectFolders.filter(folder=>
+        folder.project_id===this.activeProjectId &&
+        (keyword?folder.id!==this.activeFolderId&&this.directoryFolderScope.has(folder.id)&&folder.name.toLowerCase().includes(keyword):folder.parent_id===this.activeFolderId) &&
+        (!target || this.folderHasPersonDoc(folder, target)));
+    },
+    currentDirectoryMetaLabel() {
+      if (!this.activeProjectId) return this.libraryRows.length + ' 份文件';
+      const folderCount = this.visibleFolders.length;
+      if (!folderCount) return this.libraryRows.length + ' 份文件';
+      const totalDocs = this.documents.filter(doc =>
+        doc.knowledge_project_id === this.activeProjectId &&
+        this.directoryFolderScope.has(doc.folder_id || '') &&
+        (!this.effectivePersonFilter || this.matchesPersonDoc(doc, this.effectivePersonFilter))
+      ).length;
+      return folderCount + ' 个目录 · 共 ' + totalDocs + ' 份资料';
     },
     visibleProjectDirectories() {
       const query = this.query.trim().toLowerCase();
+      const target = this.effectivePersonFilter;
       return this.projectDirectories.filter(project =>
         (!this.departmentActive || this.inDepartment(project)) &&
         (this.caseCategories.includes(project.category) === (this.currentCollection === 'experience')) &&
         (this.category === '全部资料' || project.category === this.category) &&
-        (!this.mineOnly || project.owner === this.service.username) &&
+        (!target || this.matchesPersonProject(project, target)) &&
         (!this.projectFilter || project.name === this.projectFilter) &&
         (!this.industryFilter || project.industry === this.industryFilter) &&
+        (!this.permissionFilter || this.matchesPermissionFilter(project)) &&
         (!this.tagFilter || (project.tags || []).includes(this.tagFilter) || this.collectionDocuments.some(doc => doc.can_read && doc.knowledge_project_id === project.id && (doc.tags || []).includes(this.tagFilter))) &&
         (!this.reviewFilter || project.review === this.reviewFilter) &&
         (!this.statusFilter || this.collectionDocuments.some(doc => doc.knowledge_project_id === project.id && doc.state === this.statusFilter)) &&
         (!this.dateFrom && !this.dateTo || this.documentInDateRange(project)) &&
-        (!query || [project.name, project.industry, project.description, ...(project.tags || [])].join(' ').toLowerCase().includes(query) || this.collectionDocuments.some(doc => doc.can_read && doc.knowledge_project_id === project.id && [doc.title, doc.description].join(' ').toLowerCase().includes(query))));
+        (!query || [project.name, project.industry, project.description, project.owner, ...(project.tags || [])].join(' ').toLowerCase().includes(query) || this.collectionDocuments.some(doc => doc.can_read && doc.knowledge_project_id === project.id && [doc.title, doc.description].join(' ').toLowerCase().includes(query))));
     },
-    libraryView() { return { fixedDepartmentContext: this.fixedDepartmentContext, departmentFilter: this.departmentFilter, chatCollection: this.chatCollection, projectDisplay: this.projectDisplay, activeProjectId: this.activeProjectId, activeFolderId: this.activeFolderId, libraryLayout: this.libraryLayout, tagFilter: this.tagFilter, dateFrom: this.dateFrom, dateTo: this.dateTo, dateField: this.dateField, libraryPage: this.libraryPage, libraryPageSize: this.libraryPageSize, sortOrder: this.sortOrder, mode: this.mode, category: this.category, query: this.query, projectFilter: this.projectFilter, industryFilter: this.industryFilter, statusFilter: this.statusFilter, reviewFilter: this.reviewFilter, favoritesOnly: this.favoritesOnly, mineOnly: this.mineOnly }; },
-    activeFilterLabel() { return [this.tagFilter && '标签：' + this.tagFilter, (this.dateFrom || this.dateTo) && (this.dateField === 'created_at' ? '上传' : '更新') + '：' + (this.dateFrom || '不限') + ' 至 ' + (this.dateTo || '不限'), this.mineOnly && (this.currentCollection==='experience'?'我的笔记':'我的项目'), this.query && '搜索：' + this.query, this.projectFilter, this.industryFilter, this.statusFilter && '状态：' + ({ready:'可检索',queued:'等待处理',uploading:'上传中',parsing:'解析中',indexing:'索引中',failed:'处理失败'}[this.statusFilter] || this.statusFilter), this.reviewFilter, this.favoritesOnly && '仅收藏'].filter(Boolean).join(' · '); },
+    libraryView() { return { fixedDepartmentContext: this.fixedDepartmentContext, departmentFilter: this.departmentFilter, chatCollection: this.chatCollection, projectDisplay: this.projectDisplay, activeProjectId: this.activeProjectId, activeFolderId: this.activeFolderId, libraryLayout: this.libraryLayout, tagFilter: this.tagFilter, dateFrom: this.dateFrom, dateTo: this.dateTo, dateField: this.dateField, libraryPage: this.libraryPage, libraryPageSize: this.libraryPageSize, sortOrder: this.sortOrder, mode: this.mode, category: this.category, query: this.query, projectFilter: this.projectFilter, industryFilter: this.industryFilter, statusFilter: this.statusFilter, reviewFilter: this.reviewFilter, fileTypeFilter: this.fileTypeFilter, permissionFilter: this.permissionFilter, personFilter: this.personFilter, favoritesOnly: this.favoritesOnly, mineOnly: this.mineOnly }; },
+    activeFilterLabel() { return [this.tagFilter && '标签：' + this.tagFilter, (this.dateFrom || this.dateTo) && (this.dateField === 'created_at' ? '上传' : '更新') + '：' + (this.dateFrom || '不限') + ' 至 ' + (this.dateTo || '不限'), (this.personFilter === '__mine__' || this.mineOnly) ? '与我相关' : (this.personFilter && '人员：' + this.personFilter), this.query && '搜索：' + this.query, this.projectFilter, this.industryFilter, this.fileTypeFilter && '类型：' + this.fileTypeFilter, this.permissionFilter && '权限：' + ({internal:'内部公开',restricted:'指定成员',secret:'机密'}[this.permissionFilter] || this.permissionFilter), this.statusFilter && '状态：' + ({ready:'可检索',queued:'等待处理',uploading:'上传中',parsing:'解析中',indexing:'索引中',failed:'处理失败'}[this.statusFilter] || this.statusFilter), this.reviewFilter, this.favoritesOnly && '仅收藏'].filter(Boolean).join(' · '); },
     uploadSummary() { const rows = this.uploadDisplayResults; const ready = rows.filter(row => row.phase === 'ready').length; const archived = rows.filter(row => row.phase === 'archived').length; const failed = rows.filter(row => !row.id || row.phase === 'failed').length; const pending = rows.length - ready - archived - failed; return [ready && ready + ' 份资料已可检索', archived && archived + ' 份音视频已归档，可播放与下载', pending && pending + ' 份后台处理中', failed && failed + ' 份失败，请查看下方详情'].filter(Boolean).join('；'); },
     visibleCategories() { return this.mode === 'cases' ? ['全部资料', ...this.caseCategories] : this.categories.filter(item => !this.caseCategories.includes(item)); },
     caseCount() { return this.documents.filter(doc => this.caseCategories.includes(doc.category)).length; },
     tagOptions() { return [...new Set([...this.collectionDocuments.filter(doc => doc.can_read).flatMap(doc => doc.tags || []), ...this.collectionProjects.flatMap(project => project.tags || [])])].sort((a,b) => a.localeCompare(b, 'zh-CN')); },
     formTags() { return this.parseTags(this.uploadForm.tagsText); },
-    documents() { return this.cloudDocuments.map(doc => ({ ...doc, summary: [doc.industry, doc.review, doc.status_message].filter(Boolean).join(' · '), date: doc.modified_at ? new Date(doc.modified_at).toLocaleDateString('zh-CN') : '' })); },
+    documents() { return this.cloudDocuments.map(doc => ({ ...doc, summary: [doc.industry, doc.review, doc.status_message].filter(Boolean).join(' · '), date: this.formatIsoDate(doc.modified_at) })); },
     filteredDocuments() {
       const keyword = this.query.trim().toLowerCase();
+      const target = this.effectivePersonFilter;
       return this.documents.filter(doc =>
         (!this.departmentActive || this.inDepartment(doc)) &&
         (!this.showingProjects || (doc.is_root && !doc.knowledge_project_id)) &&
@@ -222,35 +363,103 @@ const CompanyKnowledge = {
         (this.category === '全部资料' || doc.category === this.category) &&
         (!this.projectFilter || (doc.project || '未归类项目') === this.projectFilter) &&
         (!this.industryFilter || doc.industry === this.industryFilter) &&
+        (!this.fileTypeFilter || this.matchesFileTypeFilter(doc)) &&
+        (!this.permissionFilter || this.matchesPermissionFilter(doc)) &&
         (!this.statusFilter || doc.state === this.statusFilter) &&
         (!this.reviewFilter || doc.review === this.reviewFilter) &&
-        (!this.mineOnly || doc.is_owner) &&
-        (!(this.mineOnly&&this.currentCollection==='experience'&&doc.note_id&&this.myExperienceNotes.some(note=>note.id===doc.note_id))) &&
+        (!target || this.matchesPersonDoc(doc, target)) &&
+        (!(target && this.currentCollection==='experience' && doc.note_id && this.visibleNoteDrafts.some(note=>note.id===doc.note_id))) &&
         (!this.favoritesOnly || this.favorites.includes(doc.id)) &&
         (!keyword || this.searchMode === 'content' || [doc.title, doc.summary, doc.project, doc.format, doc.description, ...(doc.tags || [])].join(' ').toLowerCase().includes(keyword)));
     },
-    sortedDocuments() { return [...this.filteredDocuments].sort((a, b) => this.sortOrder === 'title' ? a.title.localeCompare(b.title, 'zh-CN') : (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0)); },
+    projectReadersArray: {
+      get() { return [...new Set(String(this.projectForm?.readersText || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean))]; },
+      set(val) { if (this.projectForm) this.projectForm.readersText = Array.isArray(val) ? val.join(', ') : ''; },
+    },
+    uploadReadersArray: {
+      get() { return [...new Set(String(this.uploadForm?.readersText || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean))]; },
+      set(val) { if (this.uploadForm) this.uploadForm.readersText = Array.isArray(val) ? val.join(', ') : ''; },
+    },
+    sortedVisibleProjects() {
+      const dir = this.sortDir === 'asc' ? 1 : -1;
+      const list = [...this.visibleProjectDirectories];
+      const ts = p => Date.parse(p.updated_at || p.modified_at || p.created_at || '') || 0;
+      list.sort((a, b) => {
+        if (this.sortOrder === 'title') return dir * String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+        if (this.sortOrder === 'docs') return dir * ((a.document_count || 0) - (b.document_count || 0));
+        return dir * (ts(a) - ts(b));
+      });
+      return list;
+    },
+    sortedDocuments() {
+      const dir = this.sortDir === 'asc' ? 1 : -1;
+      return [...this.filteredDocuments].sort((a, b) =>
+        this.sortOrder === 'title'
+          ? dir * a.title.localeCompare(b.title, 'zh-CN')
+          : dir * ((Date.parse(a.modified_at) || 0) - (Date.parse(b.modified_at) || 0))
+      );
+    },
     libraryRows() {
-      const notes=this.showingProjects?[]:this.visibleNoteDrafts;
+      const dir = this.sortDir === 'asc' ? 1 : -1;
+      const includeNotesInProjects = this.showingProjects && this.currentCollection === 'experience' && !!this.effectivePersonFilter;
+      const notes = (!this.showingProjects || includeNotesInProjects) ? this.visibleNoteDrafts : [];
       const ids=new Set(notes.map(note=>note.id));
       const rows=notes.map(note=>({kind:'note',id:note.id,title:note.title,modified_at:note.updated_at,note,document:this.publishedNoteDocuments[note.id],project:this.projectDirectories.find(project=>project.id===note.project_id)}));
       rows.push(...this.filteredDocuments.filter(doc=>!doc.note_id||!ids.has(doc.note_id)).map(doc=>({kind:'file',id:doc.id,title:doc.title,modified_at:doc.modified_at,document:doc})));
-      rows.sort((a,b)=>this.sortOrder==='title'?a.title.localeCompare(b.title,'zh-CN'):(Date.parse(b.modified_at)||0)-(Date.parse(a.modified_at)||0));
-      return this.showingProjects ? [...this.visibleProjectDirectories.map(project=>({kind:'project',id:project.id,project})),...rows] : rows;
+      rows.sort((a,b)=>this.sortOrder==='title'?dir*a.title.localeCompare(b.title,'zh-CN'):dir*((Date.parse(a.modified_at)||0)-(Date.parse(b.modified_at)||0)));
+      return this.showingProjects ? [...this.sortedVisibleProjects.map(project=>({kind:'project',id:project.id,project})),...(this.currentCollection === 'library' ? [] : rows)] : rows;
     },
-    libraryFilterKey() { return JSON.stringify([this.departmentFilter, this.activeProjectId, this.activeFolderId, this.mode === 'cases', this.searchMode, this.tagFilter, this.dateFrom, this.dateTo, this.dateField, this.category, this.query, this.projectFilter, this.industryFilter, this.statusFilter, this.reviewFilter, this.favoritesOnly, this.mineOnly, this.recentUploadIds, this.sortOrder, this.libraryPageSize]); },
+    libraryFilterKey() { return JSON.stringify([this.departmentFilter, this.activeProjectId, this.activeFolderId, this.mode === 'cases', this.searchMode, this.tagFilter, this.dateFrom, this.dateTo, this.dateField, this.category, this.query, this.projectFilter, this.industryFilter, this.fileTypeFilter, this.permissionFilter, this.personFilter, this.statusFilter, this.reviewFilter, this.favoritesOnly, this.mineOnly, this.recentUploadIds, this.sortOrder, this.sortDir, this.libraryPageSize]); },
     libraryPageCount() { return Math.max(1, Math.ceil(this.libraryRows.length / this.libraryPageSize)); },
     currentLibraryPage() { return Math.min(Math.max(1, this.libraryPage), this.libraryPageCount); },
     pagedProjectDirectories() { return this.pagedLibraryRows.filter(row=>row.kind==='project').map(row=>row.project); },
-    pagedDocuments() { if(this.showingProjects)return this.pagedLibraryRows.filter(row=>row.kind==='file').map(row=>row.document);const start = (this.currentLibraryPage - 1) * this.libraryPageSize; return this.sortedDocuments.slice(start, start + this.libraryPageSize); },
+    pagedProjectNotes() { return this.pagedLibraryRows.filter(row=>row.kind==='note'); },
+    rootFilePageCount() { return Math.max(1, Math.ceil(this.sortedDocuments.length / this.libraryPageSize)); },
+    currentRootFilePage() { return Math.min(Math.max(1, this.rootFilePage), this.rootFilePageCount); },
+    pagedDocuments() { if(this.showingProjects && this.currentCollection === 'library') { const start=(this.currentRootFilePage-1)*this.libraryPageSize;return this.sortedDocuments.slice(start,start+this.libraryPageSize); } if(this.showingProjects)return this.pagedLibraryRows.filter(row=>row.kind==='file').map(row=>row.document);const start = (this.currentLibraryPage - 1) * this.libraryPageSize; return this.sortedDocuments.slice(start, start + this.libraryPageSize); },
     pagedLibraryRows() { const start=(this.currentLibraryPage-1)*this.libraryPageSize;return this.libraryRows.slice(start,start+this.libraryPageSize); },
     libraryPageRange() { const total = this.libraryRows.length; const start = total ? (this.currentLibraryPage - 1) * this.libraryPageSize + 1 : 0; return { start, end: Math.min(this.currentLibraryPage * this.libraryPageSize, total), total }; },
     libraryPageNumbers() { const start = Math.max(1, Math.min(this.currentLibraryPage - 2, this.libraryPageCount - 4)); return Array.from({ length: Math.min(5, this.libraryPageCount) }, (_, index) => start + index); },
     readableDocuments() { return this.collectionDocuments.filter(doc => doc.can_read); },
     advancedFilterCount() { return [this.dateFrom || this.dateTo].filter(Boolean).length; },
     homeActivityDocuments() { return this.homeActivityTab === 'viewed' ? this.recentlyRead : this.recentDocuments; },
-    recentDocuments() { return [...this.readableDocuments].sort((a, b) => (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0)).slice(0, 6); },
-    recentlyRead() { return this.readingHistory.map(id => this.collectionDocuments.find(doc => doc.id === id && doc.can_read)).filter(Boolean).slice(0, 4); },
+    selectedManageableProjects() {
+      return this.selectedProjectIds
+        .map(id => this.projectDirectories.find(p => p.id === id))
+        .filter(p => p && p.can_manage && !this.caseCategories.includes(p.category));
+    },
+    recentDocuments() {
+      const sorted = [...this.readableDocuments].sort((a, b) => (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0));
+      const seen = new Set();
+      const deduped = [];
+      for (const doc of sorted) {
+        const key = (doc.knowledge_project_id || doc.project || '') + '::' + this.displayDocumentTitle(doc).trim().toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(doc);
+        if (deduped.length >= 20) break;
+      }
+      return deduped;
+    },
+    recentlyRead() { return this.readingHistory.map(id => this.documents.find(doc => doc.id === id && doc.can_read)).filter(Boolean).slice(0, 20); },
+    readerRelatedAnswers() {
+      const doc = this.selectedDoc;
+      if (!doc?.id || !this.messages?.length) return [];
+      const docMatch = msg => {
+        if (msg.role !== 'assistant') return false;
+        const refs = msg.references || [];
+        if (refs.some(r => (doc.cloud_id && r.document_id === doc.cloud_id) || r.doc_id === doc.id || r.document_id === doc.id)) return true;
+        return this.selectedIds.length === 1 && this.selectedIds[0] === doc.id;
+      };
+      const out = [];
+      for (let i = 0; i < this.messages.length; i++) {
+        if (docMatch(this.messages[i])) {
+          if (i > 0 && this.messages[i - 1].role === 'user') out.push(this.messages[i - 1]);
+          out.push(this.messages[i]);
+        }
+      }
+      return out.slice(-2);
+    },
     projectCollections() { if (this.projectDirectories?.length) return this.collectionProjects.slice(0,4).map(project => ({...project, count:project.document_count})); return this.projectOptions.map(name => ({ name, count: this.readableDocuments.filter(doc => doc.project === name).length, industry: [...new Set(this.readableDocuments.filter(doc => doc.project === name).map(doc => doc.industry).filter(Boolean))].join(' / ') })).sort((a, b) => b.count - a.count).slice(0, 4); },
     libraryScopeFiltered() { return !!this.activeProjectId || this.category !== '全部资料' || Boolean(this.activeFilterLabel); },
     readyCount() { return this.readableDocuments.filter(doc => doc.state === 'ready').length; },
@@ -271,27 +480,445 @@ const CompanyKnowledge = {
           can_retry: doc.can_manage && doc.state === 'failed' && doc.has_original } : item;
       });
     },
+    allPagedProjectsSelected() { return this.pagedProjectDirectories.length > 0 && this.pagedProjectDirectories.every(p => this.selectedProjectIds.includes(p.id)); },
+    selectablePagedFileIds() { return this.pagedLibraryRows.filter(r => r.kind === 'file' && r.document?.can_read && r.document?.state === 'ready').map(r => r.document.id); },
+    allPagedFilesSelected() { return this.selectablePagedFileIds.length > 0 && this.selectablePagedFileIds.every(id => this.selectedIds.includes(id)); },
+    sidebarStats() {
+      const libProjects = this.projectDirectories.filter(p => !this.caseCategories.includes(p.category));
+      const libDocs = this.documents.filter(d => !this.caseCategories.includes(d.category));
+      return {
+        total: libDocs.length,
+        mine: libProjects.filter(p => p.owner === this.service.username).length,
+        favorites: libDocs.filter(d => this.favorites.includes(d.id)).length,
+        failed: libDocs.filter(d => d.state === 'failed').length,
+      };
+    },
     canAsk() { return this.service.configured && this.service.access_allowed; },
     allReferences() { const references = new Map(); for (const message of this.messages) for (const reference of message.references || []) references.set((reference.document_id || reference.url) + ':' + reference.id, reference); return [...references.values()]; },
   },
   watch: {
-    'service.username'() { this.clearFileClipboard(); this.uploadRequestIds.clear(); this.pasteTasks=[];this.pasteResults={}; },
+    'service.username'() { this.clearFileClipboard(); this.uploadRequestIds.clear(); this.pasteTasks=[];this.pasteResults={}; this.detailDrawerDoc = null; this.restoreUserPreferences(); },
+    sidebarStats: { deep: true, immediate: true, handler(val) { this.$emit?.('stats-change', val); } },
     departmentEntry(value) { if(value)this.openDepartment(value.department); },
-    departmentFilter() { this.emitDepartment(); },
+    workEntry(value) { if(value)this.applyWorkEntry(value); },
+    departmentFilter() { this.emitDepartment(); this.emitWorkView(); },
+    mineOnly() { this.emitWorkView(); },
+    favoritesOnly() { this.emitWorkView(); },
+    statusFilter() { this.emitWorkView(); },
     departmentPage() { this.$nextTick(() => this.syncTabIndicator()); },
 
-    activeProjectId(value) { if (value) { for (const key of ['projectFilter','industryFilter','statusFilter','reviewFilter','tagFilter','dateFrom','dateTo']) this[key] = ''; this.advancedFiltersOpen = false; } },
+    activeProjectId(value) { if (value) { for (const key of ['projectFilter','industryFilter','statusFilter','reviewFilter','fileTypeFilter','permissionFilter','tagFilter','dateFrom','dateTo']) this[key] = ''; this.advancedFiltersOpen = false; this.filterDrawerOpen = false; } this.detailDrawerDoc = null; },
     visibleProjectDirectories(rows) { if ((this.projectPreview.id && !rows.some(row => row.id === this.projectPreview.id)) || (this.projectPreview.pendingId && !rows.some(row => row.id === this.projectPreview.pendingId))) this.dismissProjectPreview(); },
-    mode(value) { this.emitDepartment(); this.dismissProjectPreview?.(); this.$nextTick(() => this.syncTabIndicator()); if (value === 'chat') this.scrollChat(); },
+    mode(value) { this.emitDepartment(); this.emitWorkView(); this.dismissProjectPreview?.(); this.detailDrawerDoc = null; this.filterDrawerOpen = false; this.$nextTick(() => this.syncTabIndicator()); if (value === 'chat') this.scrollChat(); },
     libraryView: { deep: true, handler() { this.saveLibraryView(); } },
-    libraryFilterKey() { this.closeFileContext(); this.dismissProjectPreview?.(); this.invalidateContentSearch(); if (!this.restoringView) { this.libraryPage = 1; this.scrollLibraryTop(); } },
+    libraryFilterKey() { this.closeFileContext(); this.dismissProjectPreview?.(); this.invalidateContentSearch(); if (!this.restoringView) { this.libraryPage = 1; this.rootFilePage = 1; this.scrollLibraryTop(); } },
     libraryPageCount(count) { if (!this.loading && !this.restoringView && this.libraryPage > count) this.libraryPage = count; },
     readerOpen(open) { if (open) this.dismissProjectPreview?.(); if (!open) { this.readerSequence++; this.readerLoading = false; this.readerOriginalLoading = false; this.releaseReader(); } },
   },
-  mounted() { this.installClipboardListeners(); this.installProjectPreviewListeners(); this.restoreTheme(); this.initialWorkspaceLoad=this.loadService(); this.$nextTick(() => { this.syncTabIndicator(); if (typeof ResizeObserver !== 'undefined') { this.tabObserver = new ResizeObserver(() => this.syncTabIndicator()); this.tabObserver.observe(this.$el.querySelector('.ckb-tabs')); } }); this.pollClock = setInterval(() => { if (this.canAsk && !this.loading && !document.hidden && (this.pendingCount || !this.lastCataloguePoll || Date.now() - this.lastCataloguePoll > 29000)) { this.lastCataloguePoll = Date.now(); this.loadDocuments(false, false); this.loadAccessRequests(); this.loadMyProjects(); } }, 6000); },
-  beforeUnmount() { this.uploadStopped=true;if(this.uploadCurrent&&!this.uploadCurrent.saving)this.uploadXHR?.abort();if(typeof window!=='undefined')window.removeEventListener('beforeunload',this.uploadLeaveGuard);this.uninstallProjectPreviewListeners(); document.removeEventListener?.('pointerdown',this.fileContextCloser); if(typeof window!=='undefined')window.removeEventListener?.('resize',this.fileContextCloser); this.clearFileClipboard?.(); this.contentController?.abort(); this.searchSequence++; this.tabObserver?.disconnect(); clearTimeout(this.directoryTimer); if (typeof document !== 'undefined' && document.documentElement) delete document.documentElement.dataset.knowledgeTheme; this.chatDisposed = true; this.chatGeneration++; this.requestsActive = false; this.cancelPendingReads(); this.controller?.abort(); clearInterval(this.activityClock); clearInterval(this.pollClock); this.releaseReader(); },
+  mounted() {
+    if (typeof location !== 'undefined') {
+      const m = /[?&]doc=([^&]+)/.exec(location.hash || '');
+      if (m) this.pendingDeepLinkDocId = decodeURIComponent(m[1]);
+    }
+    this.installClipboardListeners();
+    this.installProjectPreviewListeners();
+    this.restoreTheme();
+    this.initialWorkspaceLoad = this.loadService();
+    this.$nextTick(() => {
+      this.syncTabIndicator();
+      if (typeof ResizeObserver !== 'undefined') {
+        const tabsEl = this.$el.querySelector('.ckb-tabs');
+        if (tabsEl) {
+          this.tabObserver = new ResizeObserver(() => this.syncTabIndicator());
+          this.tabObserver.observe(tabsEl);
+        }
+      }
+    });
+    this.kbShortcutListener = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        if (this.readerOpen || this.uploadOpen || this.projectEditorOpen || this.metadataOpen) return;
+        event.preventDefault();
+        if (this.mode === 'home') {
+          this.$el?.querySelector('#ckb-home-search')?.focus();
+        } else if (this.mode === 'library' || this.mode === 'cases') {
+          this.$refs.kbSearchInput?.focus();
+          this.$refs.kbSearchInput?.select?.();
+        } else {
+          this.browseLibrary();
+          this.$nextTick(() => this.$refs.kbSearchInput?.focus());
+        }
+      } else if (event.key === 'Escape' && this.detailDrawerDoc && !this.readerOpen && !this.metadataOpen && !this.moveOpen && !this.versionOpen) {
+        this.detailDrawerDoc = null;
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.kbShortcutListener);
+      this.kbHashListener = () => {
+        const m = /[?&]doc=([^&]+)/.exec(location.hash || '');
+        if (!m) return;
+        this.pendingDeepLinkDocId = decodeURIComponent(m[1]);
+        if (this.documents.length) this.openPendingDeepLink();
+      };
+      window.addEventListener('hashchange', this.kbHashListener);
+    }
+    // Silent background polling: ONLY runs silently without setting this.loading=true or flashing banners.
+    // Polls every 12s when items are actively processing, or every 5 minutes silently when idle.
+    this.pollClock = setInterval(() => {
+      if (!this.canAsk || this.loading || this.silentRefreshing || document.hidden) return;
+      const now = Date.now();
+      const hasPending = this.pendingCount > 0;
+      const idleDue = this.lastCataloguePoll && (now - this.lastCataloguePoll > 300000);
+      if (hasPending || idleDue) {
+        this.lastCataloguePoll = now;
+        this.loadDocuments(false, false, true);
+        this.loadAccessRequests();
+        this.loadMyProjects();
+      }
+    }, 12000);
+  },
+  beforeUnmount() { this.uploadStopped=true;if(this.uploadCurrent&&!this.uploadCurrent.saving)this.uploadXHR?.abort();if(typeof window!=='undefined'){window.removeEventListener('beforeunload',this.uploadLeaveGuard);if(this.kbShortcutListener)window.removeEventListener('keydown',this.kbShortcutListener);if(this.kbHashListener)window.removeEventListener('hashchange',this.kbHashListener);}this.uninstallProjectPreviewListeners(); document.removeEventListener?.('pointerdown',this.fileContextCloser); if(typeof window!=='undefined')window.removeEventListener?.('resize',this.fileContextCloser); this.clearFileClipboard?.(); this.contentController?.abort(); this.searchSequence++; this.tabObserver?.disconnect(); clearTimeout(this.directoryTimer); if (typeof document !== 'undefined' && document.documentElement) delete document.documentElement.dataset.knowledgeTheme; this.chatDisposed = true; this.chatGeneration++; this.requestsActive = false; this.cancelPendingReads(); this.controller?.abort(); clearInterval(this.activityClock); clearInterval(this.pollClock); this.releaseReader(); },
   methods: {
-    displayDocumentTitle(doc) { return doc?.display_title || doc?.title || ''; },
+    async loadMemberDirectory() {
+      try {
+        const response = await this.apiFetch('/company-knowledge/members');
+        if (!response.ok) return;
+        const data = await response.json();
+        this.memberDirectory = Array.isArray(data?.members) ? data.members : [];
+      } catch {}
+    },
+    openPendingDeepLink() {
+      if (!this.pendingDeepLinkDocId) return;
+      const targetId = this.pendingDeepLinkDocId;
+      this.pendingDeepLinkDocId = '';
+      if (typeof history !== 'undefined' && history.replaceState && typeof location !== 'undefined' && location.hash.includes('doc=')) {
+        try { history.replaceState(null, '', '#view=company-knowledge'); } catch {}
+      }
+      const doc = this.documents.find(d => d.id === targetId);
+      if (!doc) {
+        ElementPlus.ElMessage.warning('未找到该文件，可能已被删除或你暂无访问权限。');
+        return;
+      }
+      const proj = doc.knowledge_project_id && this.projectDirectories.find(p => p.id === doc.knowledge_project_id);
+      if (proj) this.openDirectory(proj, doc.folder_id || '');
+      else { this.browseLibrary(); this.showAllFiles(); }
+      this.$nextTick(() => { this.detailDrawerDoc = doc; });
+      if (doc.can_read) this.openDocument(doc);
+      else ElementPlus.ElMessage.info('该文件受限，可点击「申请」向管理员申请阅读权限。');
+    },
+    async copyDocumentLink(doc) {
+      if (!doc?.id) return;
+      const url = (typeof window !== 'undefined' ? (window.location.origin + window.location.pathname) : '') + '#view=company-knowledge&doc=' + encodeURIComponent(doc.id);
+      try {
+        await navigator.clipboard.writeText(url);
+        ElementPlus.ElMessage.success('已复制文件直链，发给同事即可一键打开');
+      } catch {
+        const input = document.createElement('input');
+        input.value = url;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand('copy');
+        document.body.removeChild(input);
+        ElementPlus.ElMessage.success('已复制文件直链，发给同事即可一键打开');
+      }
+    },
+    toggleColumnSort(column) {
+      if (this.sortOrder === column) {
+        this.sortDir = this.sortDir === 'desc' ? 'asc' : 'desc';
+      } else {
+        this.sortOrder = column;
+        this.sortDir = column === 'title' ? 'asc' : 'desc';
+      }
+      this.libraryPage = 1;
+    },
+    sortIconClass(column) {
+      if (this.sortOrder !== column) return 'fa-solid fa-sort';
+      return this.sortDir === 'asc' ? 'fa-solid fa-sort-up' : 'fa-solid fa-sort-down';
+    },
+    canDropUploadHere() {
+      return this.canAsk && !this.uploadBusy && ['library', 'cases'].includes(this.mode) && (!this.activeProject || !!this.activeProject.can_manage);
+    },
+    onWorkspaceDragEnter(event) {
+      if (!this.canDropUploadHere()) return;
+      if (!event.dataTransfer?.types?.includes('Files')) return;
+      this.workspaceDragDepth++;
+    },
+    onWorkspaceDragOver(event) {
+      if (!this.canDropUploadHere()) return;
+      if (event.dataTransfer?.types?.includes('Files')) event.dataTransfer.dropEffect = 'copy';
+    },
+    onWorkspaceDragLeave() {
+      if (this.workspaceDragDepth > 0) this.workspaceDragDepth--;
+    },
+    onWorkspaceDrop(event) {
+      this.workspaceDragDepth = 0;
+      if (!this.canDropUploadHere()) return;
+      const files = Array.from(event.dataTransfer?.files || []);
+      if (!files.length) return;
+      this.startUpload();
+      this.stagedFiles = files;
+      this.uploadResults = [];
+      this.uploadError = '';
+      if (this.activeProject && !this.uploadDescriptionRequired) {
+        this.$nextTick(() => this.uploadFiles());
+      }
+    },
+    applyWorkEntry(entry) {
+      if (!entry?.scope) return;
+      if (this.busy) { ElementPlus.ElMessage.info('请先停止当前回答，再切换知识库视图。'); return; }
+      this.workEntryApplied = true;
+      this.departmentEntryApplied = true;
+      const scope = entry.scope;
+      this.browseLibrary();
+      if (scope === 'mine') {
+        this.mineOnly = true;
+      } else if (scope === 'favorites') {
+        this.showAllFiles();
+        this.favoritesOnly = true;
+      } else if (scope === 'failed') {
+        this.showAllFiles();
+        this.statusFilter = 'failed';
+      }
+      this.emitWorkView();
+    },
+    emitWorkView() {
+      if (this.mode !== 'library' && this.mode !== 'cases') { this.$emit?.('work-change', ''); return; }
+      if (this.mineOnly) { this.$emit?.('work-change', 'mine'); return; }
+      if (this.favoritesOnly) { this.$emit?.('work-change', 'favorites'); return; }
+      if (this.statusFilter === 'failed') { this.$emit?.('work-change', 'failed'); return; }
+      if (!this.departmentFilter && this.mode === 'library') { this.$emit?.('work-change', 'all'); return; }
+      this.$emit?.('work-change', '');
+    },
+    restoreUserPreferences() {
+      if (!this.service?.username) return;
+      try {
+        const pinned = JSON.parse(localStorage.getItem('companyKnowledgePinned:' + this.service.username) || '[]');
+        this.pinnedProjectIds = Array.isArray(pinned) ? pinned.filter(id => typeof id === 'string') : [];
+      } catch { this.pinnedProjectIds = []; }
+      try {
+        const visited = JSON.parse(localStorage.getItem('companyKnowledgeVisited:' + this.service.username) || '[]');
+        this.visitedProjectIds = Array.isArray(visited) ? visited.filter(id => typeof id === 'string').slice(0, 12) : [];
+      } catch { this.visitedProjectIds = []; }
+    },
+    togglePinProject(project) {
+      if (!project?.id) return;
+      const exists = this.pinnedProjectIds.includes(project.id);
+      this.pinnedProjectIds = exists ? this.pinnedProjectIds.filter(id => id !== project.id) : [project.id, ...this.pinnedProjectIds];
+      try { localStorage.setItem('companyKnowledgePinned:' + this.service.username, JSON.stringify(this.pinnedProjectIds)); } catch {}
+      ElementPlus.ElMessage.success(exists ? '已取消首页快捷置顶' : '已置顶到首页「项目快捷入口」');
+    },
+    recordProjectVisit(project) {
+      if (!project?.id || !this.service?.username) return;
+      this.visitedProjectIds = [project.id, ...this.visitedProjectIds.filter(id => id !== project.id)].slice(0, 12);
+      try { localStorage.setItem('companyKnowledgeVisited:' + this.service.username, JSON.stringify(this.visitedProjectIds)); } catch {}
+    },
+    matchesFileTypeFilter(doc) {
+      if (!this.fileTypeFilter) return true;
+      const kind = this.fileTypeKind(doc);
+      if (this.fileTypeFilter === 'media') return kind === 'audio' || kind === 'video';
+      if (this.fileTypeFilter === 'text') return ['text', 'code', 'file', 'archive'].includes(kind);
+      return kind === this.fileTypeFilter;
+    },
+    matchesPermissionFilter(item) {
+      if (!this.permissionFilter) return true;
+      const isSecret = item?.confidentiality && item.confidentiality !== 'internal';
+      if (this.permissionFilter === 'secret') return !!isSecret;
+      if (this.permissionFilter === 'restricted') return !isSecret && item?.visibility === 'restricted';
+      if (this.permissionFilter === 'internal') return !isSecret && item?.visibility !== 'restricted';
+      return true;
+    },
+    matchesPersonDoc(doc, target) {
+      if (!target || !doc) return true;
+      if (target === this.service?.username && doc.is_owner) return true;
+      return doc.uploaded_by === target || doc.owner === target || doc.created_by === target;
+    },
+    matchesPersonProject(project, target) {
+      if (!target || !project) return true;
+      if (project.owner === target) return true;
+      if (this.collectionDocuments.some(doc => doc.knowledge_project_id === project.id && this.matchesPersonDoc(doc, target))) return true;
+      if (this.currentCollection === 'experience' && this.noteDrafts.some(note => note.project_id === project.id && note.created_by === target)) return true;
+      return false;
+    },
+    folderDescendantIds(folder) {
+      const children = new Map();
+      for (const f of this.projectFolders) {
+        if (f.project_id === folder.project_id) {
+          if (!children.has(f.parent_id)) children.set(f.parent_id, []);
+          children.get(f.parent_id).push(f.id);
+        }
+      }
+      const ids = new Set(), pending = [folder.id];
+      while (pending.length) {
+        const cur = pending.pop();
+        if (ids.has(cur)) continue;
+        ids.add(cur);
+        pending.push(...(children.get(cur) || []));
+      }
+      return ids;
+    },
+    folderHasPersonDoc(folder, target) {
+      if (!target) return true;
+      const ids = this.folderDescendantIds(folder);
+      return this.documents.some(doc => doc.knowledge_project_id === folder.project_id && ids.has(doc.folder_id || '') && this.matchesPersonDoc(doc, target));
+    },
+    folderSummary(folder) {
+      const ids = this.folderDescendantIds(folder);
+      const docs = this.documents
+        .filter(doc => doc.knowledge_project_id === folder.project_id && ids.has(doc.folder_id || ''))
+        .sort((a, b) => (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0));
+      const counts = new Map();
+      for (const d of docs) {
+        const u = this.uploaderName(d);
+        if (u && u !== '系统归档') counts.set(u, (counts.get(u) || 0) + 1);
+      }
+      const list = [...counts.entries()];
+      const fallback = this.activeProject?.owner || '系统归档';
+      const primaryUploader = list.length ? list[0][0] : fallback;
+      const extraCount = list.length > 1 ? list.length - 1 : 0;
+      const tooltip = list.length ? '上传人：' + list.map(([n, c]) => `${n} (${c}份)`).join('、') : `创建人：${fallback}`;
+      const latestDate = docs.length ? docs[0].date : this.formatIsoDate(folder.updated_at || folder.created_at || this.activeProject?.updated_at);
+      return { count: docs.length, primaryUploader, extraCount, tooltip, latestDate };
+    },
+    projectContributors(project) {
+      const creator = project?.owner || '系统归档';
+      const docs = this.documents
+        .filter(doc => doc.knowledge_project_id === project.id)
+        .sort((a, b) => (Date.parse(b.modified_at) || 0) - (Date.parse(a.modified_at) || 0));
+      const counts = new Map();
+      for (const d of docs) {
+        const u = this.uploaderName(d);
+        if (u && u !== '系统归档') counts.set(u, (counts.get(u) || 0) + 1);
+      }
+      if (this.caseCategories.includes(project?.category)) {
+        for (const n of this.noteDrafts) {
+          if (n.project_id === project.id && n.created_by && n.created_by !== '系统归档') {
+            counts.set(n.created_by, (counts.get(n.created_by) || 0) + 1);
+          }
+        }
+      }
+      const all = [...counts.entries()].map(([name, count]) => ({ name, count }));
+      const others = all.filter(item => item.name !== creator);
+      const hasCreatorUpload = all.some(item => item.name === creator);
+      const tooltip = all.length
+        ? `创建人：${creator}；参与上传：` + all.map(i => `${i.name} (${i.count}份)`).join('、')
+        : `创建人：${creator}`;
+      return { creator, others, hasCreatorUpload, tooltip };
+    },
+    projectSummaryText(project) {
+      if (project?.description && project.description.trim()) return project.description.trim();
+      if (project?.industry && project.industry.trim()) return project.industry.trim();
+      return '—';
+    },
+    formatIsoDate(value) {
+      if (!value) return '—';
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime())) return '—';
+      const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+      const y = parts.find(p => p.type === 'year')?.value;
+      const m = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      return y && m && d ? `${y}-${m}-${d}` : '—';
+    },
+    fileBadgeInfo(doc) {
+      const kind = this.fileTypeKind(doc);
+      const map = {
+        word: { bg: '#2563eb', label: 'W' },
+        sheet: { bg: '#16a34a', label: 'X' },
+        pdf: { bg: '#dc2626', label: 'P' },
+        slides: { bg: '#ea580c', label: 'S' },
+        image: { bg: '#0891b2', label: '图' },
+        video: { bg: '#7c3aed', label: '影' },
+        audio: { bg: '#9333ea', label: '音' },
+        text: { bg: '#475569', label: 'M' },
+        code: { bg: '#0f766e', label: 'C' },
+        archive: { bg: '#b45309', label: 'Z' },
+      };
+      return map[kind] || { bg: '#64748b', label: 'F' };
+    },
+    toggleSelectAllProjects() {
+      if (this.busy || this.selectionBusy) return;
+      const ids = this.pagedProjectDirectories.map(p => p.id);
+      if (this.allPagedProjectsSelected) {
+        this.selectedProjectIds = this.selectedProjectIds.filter(id => !ids.includes(id));
+      } else {
+        this.selectedProjectIds = [...new Set([...this.selectedProjectIds, ...ids])];
+      }
+      this.newConversation();
+    },
+    toggleSelectAllFiles() {
+      if (this.busy || this.selectionBusy) return;
+      const ids = this.selectablePagedFileIds;
+      if (!ids.length) return;
+      if (this.allPagedFilesSelected) {
+        this.changeScope(this.selectedIds.filter(id => !ids.includes(id)));
+      } else {
+        this.changeScope([...new Set([...this.selectedIds, ...ids])]);
+      }
+    },
+    permissionBadge(item) {
+      if (!item) return { label: '内部公开', tone: 'internal' };
+      if (item.confidentiality && item.confidentiality !== 'internal') return { label: '机密', tone: 'secret' };
+      if (item.visibility === 'restricted') return { label: '仅指定人', tone: 'restricted' };
+      return { label: '内部公开', tone: 'internal' };
+    },
+    uploaderName(item) {
+      return item?.uploaded_by || item?.owner || item?.created_by || '系统归档';
+    },
+    uploaderInitial(name) {
+      const s = String(name || '系').trim();
+      return (s[0] || '系').toUpperCase();
+    },
+    uploaderColorIndex(name) {
+      let sum = 0;
+      for (const ch of String(name || '')) sum += ch.charCodeAt(0);
+      return sum % 6;
+    },
+    openDetailDrawer(doc) {
+      if (!doc?.id) return;
+      this.detailDrawerDoc = this.detailDrawerDoc?.id === doc.id ? null : doc;
+    },
+    closeDetailDrawer() { this.detailDrawerDoc = null; },
+    async quickUpdateReview(doc, nextReview) {
+      if (!doc?.id || !doc.can_manage || this.detailDrawerReviewBusy || doc.review === nextReview) return;
+      this.detailDrawerReviewBusy = true;
+      try {
+        const response = await this.apiFetch('/company-knowledge/documents/' + encodeURIComponent(doc.id), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ review: nextReview }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || '复核状态更新失败');
+        this.cloudDocuments = this.cloudDocuments.map(row => row.id === doc.id ? { ...row, review: nextReview } : row);
+        ElementPlus.ElMessage.success('复核状态已更新为「' + nextReview + '」');
+        this.loadDocuments(false, false, true);
+      } catch (error) {
+        ElementPlus.ElMessage.error(error.message || '复核状态更新失败');
+      } finally {
+        this.detailDrawerReviewBusy = false;
+      }
+    },
+    displayDocumentTitle(doc) {
+      const raw = doc?.display_title || doc?.title || '';
+      return doc?.note_id ? raw.replace(/\s*·\s*[0-9a-f]{8}\.docx$/i, '') : raw;
+    },
+    handleReaderBeforeClose(done) {
+      if (this.readerFocus) { this.readerFocus = false; return; }
+      done();
+    },
+    cleanSnippetAnswer(text) {
+      return String(text || '').replace(/\[id_(\d+)\]/g, '[$1]').replace(/^\s*[-*]\s+/gm, '• ');
+    },
+    formatExcerptText(text) {
+      return String(text || '').replace(/<br\s*\/?>/gi, '\n').replace(/^\s*\[empty\]\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+    },
+    renderExcerptHtml(text) {
+      const cleaned = this.formatExcerptText(text);
+      if (!cleaned || this.readerSearchQuery?.trim()) return '';
+      if (!/(?:^\|.+\|\s*$|^#{1,6}\s)/m.test(cleaned)) return '';
+      if (typeof window.renderSafeMarkdown === 'function') return window.renderSafeMarkdown(cleaned);
+      if (typeof marked !== 'undefined' && typeof DOMPurify !== 'undefined') return DOMPurify.sanitize(marked.parse(cleaned, { gfm: true, breaks: true }));
+      return '';
+    },
     canClipboardDocument(doc) { return !!doc?.can_manage && !!doc.can_read && !!doc.has_original && !doc.note_id && !doc.research_project_id && !['queued','uploading','parsing','indexing','deleting','deleted'].includes(doc.state); },
     fileRequestId() { return typeof crypto!=='undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)+'-'+Math.random().toString(36).slice(2); },
     putFileClipboard(doc, action) {
@@ -408,8 +1035,22 @@ const CompanyKnowledge = {
     openChat() { if(this.mode==='chat')return;if(this.currentCollection==='library'&&this.departmentFilter){this.askLibrary();return;}this.mode='chat'; },
     async openRecycle(page=1) {
       this.recycleOpen=true; this.recycleLoading=true; this.recycleError=''; this.recyclePage=page;
-      try { const response=await this.apiFetch('/company-knowledge/recycle-bin?page='+page); const data=await response.json(); if(!response.ok)throw Error(data.detail||'回收站加载失败'); this.recycleItems=data.items; this.recycleTotal=data.total; }
+      try { const q = this.recycleQuery.trim() ? '&q=' + encodeURIComponent(this.recycleQuery.trim()) : ''; const response=await this.apiFetch('/company-knowledge/recycle-bin?page='+page+q); const data=await response.json(); if(!response.ok)throw Error(data.detail||'回收站加载失败'); this.recycleItems=data.items; this.recycleTotal=data.total; this.recycleCanPurge=!!data.can_purge; }
       catch(error){this.recycleError=error.message;} finally {this.recycleLoading=false;}
+    },
+    async purgeRecycle(item) {
+      if (this.recycleBusy || !this.recycleCanPurge) return;
+      try { await ElementPlus.ElMessageBox.confirm('彻底删除《' + item.title + '》？删除后无法恢复，关联本地原件将立即清理。', '彻底删除', { confirmButtonText: '彻底删除', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false }); } catch { return; }
+      this.recycleBusy = item.id; this.recycleError = '';
+      try {
+        const response = await this.apiFetch('/company-knowledge/recycle-bin/' + encodeURIComponent(item.id), { method: 'DELETE' });
+        const data = await response.json();
+        if (!response.ok) throw Error(data.detail || '彻底删除失败');
+        this.recycleItems = this.recycleItems.filter(row => row.id !== item.id);
+        this.recycleTotal = Math.max(0, this.recycleTotal - 1);
+        ElementPlus.ElMessage.success('已从回收站彻底删除。');
+      } catch (error) { this.recycleError = error.message; }
+      finally { this.recycleBusy = ''; }
     },
     async restoreRecycle(item) {
       if(this.recycleBusy)return;
@@ -592,11 +1233,15 @@ const CompanyKnowledge = {
       const text=['# '+this.captureTitle.trim(),this.captureScene.trim()&&'## 适用场景\n'+this.captureScene.trim(),this.captureMethod.trim()&&'## 可复用做法\n'+this.captureMethod.trim(),this.uploadForm.description.trim()&&'## 补充说明\n'+this.uploadForm.description.trim(),files&&'## 同次归档附件\n'+files].filter(Boolean).join('\n\n');
       this.stagedFiles=[new File([text],name,{type:'text/markdown'}),...this.stagedFiles];
     },
-    async loadNotes() {
-      const sequence=++this.notesSequence;this.notesLoading=true;this.noteError='';
+    updateNoteCounts(noteId, counts) {
+      for (const doc of this.documents) if (doc.note_id === noteId && doc.can_read) Object.assign(doc, counts);
+      if (this.selectedDoc?.note_id === noteId) Object.assign(this.selectedDoc, counts);
+    },
+    async loadNotes(silent = false) {
+      const sequence=++this.notesSequence;if (!silent) this.notesLoading=true;this.noteError='';
       try { const response=await this.apiFetch('/company-knowledge/notes');const data=await response.json();if(!response.ok)throw Error(data.detail || '笔记列表加载失败');if(sequence===this.notesSequence&&this.requestsActive!==false)this.noteDrafts=data.notes || []; }
-      catch(error) { if(sequence===this.notesSequence&&this.requestsActive!==false)this.noteError=error.message; }
-      finally { if(sequence===this.notesSequence)this.notesLoading=false; }
+      catch(error) { if(sequence===this.notesSequence&&this.requestsActive!==false&&!silent)this.noteError=error.message; }
+      finally { if(sequence===this.notesSequence&&!silent)this.notesLoading=false; }
     },
     async createRichNote() {
       if(this.noteCreating)return;this.noteCreating=true;this.noteError='';
@@ -611,6 +1256,8 @@ const CompanyKnowledge = {
         try{await ElementPlus.ElMessageBox.confirm('确定删除图文笔记“'+preview.title+'”？将同时移除草稿、'+preview.publication_count+' 个发布版本及 '+preview.image_count+' 张配图。删除后可在回收站恢复，10 天后自动清理本地原件。','删除图文笔记',{type:'warning',confirmButtonText:'确认删除笔记',cancelButtonText:'取消',closeOnClickModal:false});}catch{return;}
         const deleted=await this.apiFetch('/company-knowledge/notes/'+encodeURIComponent(id),{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmation:preview.confirmation})});const result=await deleted.json();if(!deleted.ok)throw Error(result.detail||'笔记删除失败');
         if(this.noteEditorId===id)this.noteEditorId='';if(this.selectedDoc?.note_id===id)this.readerOpen=false;
+        this.noteDrafts=this.noteDrafts.filter(n=>n.id!==id);
+        this.cloudDocuments=this.cloudDocuments.filter(d=>d.note_id!==id);
         try{localStorage.removeItem('knowledgeNoteRecovery:'+this.service.username+':'+id);}catch{}
         this.catalogueMutation++;await Promise.all([this.loadDocuments(),this.loadNotes(),this.loadMyProjects()]);ElementPlus.ElMessage.success('图文笔记及其发布版本已删除。');
       }catch(error){ElementPlus.ElMessage.error(error.message);}finally{this.noteDeleting=false;}
@@ -631,10 +1278,10 @@ const CompanyKnowledge = {
     },
     syncTabIndicator() { const tabs = this.$el?.querySelector('.ckb-tabs'), active = tabs?.querySelector('[aria-selected="true"]'); if (!active) return; const parent = tabs.getBoundingClientRect(), rect = active.getBoundingClientRect(); this.tabIndicatorStyle = { width: rect.width + 'px', transform: 'translateX(' + (rect.left - parent.left + tabs.scrollLeft) + 'px)', opacity: 1 }; },
     navigateTabs(event) { if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return; const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')], index = tabs.indexOf(document.activeElement); if (index < 0) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; tabs[next].focus(); tabs[next].click(); },
-    async openAudit(scope = {}) { this.auditScope = scope; this.auditPage = 1; this.auditEvents = []; this.auditOpen = true; await this.loadAudit(); },
+    async openAudit(scope = {}) { this.auditScope = scope; this.auditPage = 1; this.auditQuery = ''; this.auditEvents = []; this.auditOpen = true; await this.loadAudit(); },
     async loadAudit() {
       const sequence = ++this.auditSequence; this.auditLoading = true; this.auditError = '';
-      try { const query = new URLSearchParams({ ...this.auditScope, page: String(this.auditPage) }); const response = await this.apiFetch('/company-knowledge/audit-events?' + query); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '操作记录加载失败'); if (sequence !== this.auditSequence) return; this.auditEvents = data.events || []; this.auditTotal = data.total || 0; this.auditCanDelete=!!data.can_delete;this.auditRetentionDays=data.retention_days||10; }
+      try { const params = { ...this.auditScope, page: String(this.auditPage) }; if (this.auditQuery.trim()) params.q = this.auditQuery.trim(); const query = new URLSearchParams(params); const response = await this.apiFetch('/company-knowledge/audit-events?' + query); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '操作记录加载失败'); if (sequence !== this.auditSequence) return; this.auditEvents = data.events || []; this.auditTotal = data.total || 0; this.auditCanDelete=!!data.can_delete;this.auditRetentionDays=data.retention_days||10; }
       catch (error) { if (sequence === this.auditSequence) this.auditError = error.message; }
       finally { if (sequence === this.auditSequence) this.auditLoading = false; }
     },
@@ -655,8 +1302,8 @@ const CompanyKnowledge = {
       finally { this.projectLoading = false; }
     },
     async deleteProjectDirectory() {
-      const project=this.editingProject;if(!project?.can_manage||this.projectSaving)return;
-      this.projectSaving=true;this.projectError='';
+      const project=this.editingProject;if(!project?.can_manage||this.projectSaving||this.projectDeleting)return;
+      this.projectDeleting=true;this.projectError='';
       try {
         const previewResponse=await this.apiFetch('/company-knowledge/projects/'+encodeURIComponent(project.id)+'/deletion-preview');
         const preview=await previewResponse.json();if(!previewResponse.ok)throw Error(preview.detail||'删除范围加载失败');
@@ -669,7 +1316,7 @@ const CompanyKnowledge = {
         await Promise.all([this.loadDocuments(),this.loadNotes(),this.loadMyProjects()]);
         ElementPlus.ElMessage.success('项目及其中的资料、笔记和子目录已移除。');
       }catch(error){this.projectError=error.message;}
-      finally{this.projectSaving=false;}
+      finally{this.projectDeleting=false;}
     },
     folderLabel(folder) { const names = [folder.name]; const seen = new Set([folder.id]); let parent = folder.parent_id; while (parent && !seen.has(parent)) { seen.add(parent); const found = this.projectFolders.find(item => item.id === parent && item.project_id === folder.project_id); if (!found) break; names.unshift(found.name); parent = found.parent_id; } return names.join(' / '); },
     documentLocationLabel(doc) { const collection=this.caseCategories.includes(doc.category)?'经验沉淀':'资料库';if(!doc.knowledge_project_id)return collection+' / 根目录（独立文件）';const project=this.projectDirectories.find(p=>p.id===doc.knowledge_project_id);const folder=doc.folder_id&&this.projectFolders.find(f=>f.id===doc.folder_id&&f.project_id===doc.knowledge_project_id);return collection+' / '+(project?.name||doc.project||'项目信息暂未加载')+' / '+(doc.folder_id?(folder?this.folderLabel(folder):'目录信息暂未加载'):'项目根目录'); },
@@ -682,10 +1329,65 @@ const CompanyKnowledge = {
     openDirectory(project, folderId = '') {
       if (!project || (folderId && !this.projectFolders.some(folder => folder.id === folderId && folder.project_id === project.id))) return;
       clearTimeout(this.directoryTimer); this.dismissProjectPreview?.(); this.searchMode='metadata';
+      this.recordProjectVisit(project);
       this.mode=this.caseCategories.includes(project.category)?'cases':'library';if(this.departmentActive && !this.inDepartment(project))this.departmentFilter=project.department||'unassigned'; this.activeProjectId = project.id; this.activeFolderId = folderId;
-      this.projectDisplay = 'contents'; this.openingDirectoryId = ''; this.resetFilters(); this.advancedFiltersOpen=false; this.category='全部资料'; this.libraryIntent=''; this.scrollLibraryTop();
+      this.projectDisplay = 'contents'; this.openingDirectoryId = ''; this.resetFilters(); this.advancedFiltersOpen=false; this.filterDrawerOpen=false; this.category='全部资料'; this.libraryIntent=''; this.scrollLibraryTop();
     },
     goUpDirectory() { if (!this.activeProject) return this.showProjectRoot(); const folder=this.projectFolders.find(f=>f.id===this.activeFolderId&&f.project_id===this.activeProjectId); if(folder)this.openDirectory(this.activeProject,folder.parent_id||'');else this.showProjectRoot(); },
+    async batchAssignDepartment() {
+      if (this.batchDepartmentBusy || !this.batchDepartmentTarget) return;
+      const targets = this.selectedManageableProjects;
+      if (!targets.length) { ElementPlus.ElMessage.info('请先勾选你有管理权限的项目。'); return; }
+      const deptLabel = this.departmentLabel(this.batchDepartmentTarget);
+      try {
+        await ElementPlus.ElMessageBox.confirm(
+          `将已选的 ${targets.length} 个项目（及其下属全部资料）批量归类到「${deptLabel}」？`,
+          '批量归类到部门',
+          { confirmButtonText: '确认归类', cancelButtonText: '取消', type: 'info', closeOnClickModal: false }
+        );
+      } catch { return; }
+      this.batchDepartmentBusy = true;
+      let ok = 0;
+      const failed = [];
+      try {
+        for (const project of targets) {
+          const payload = {
+            department: this.batchDepartmentTarget,
+            name: project.name,
+            industry: project.industry || '',
+            category: project.category || '项目原件',
+            review: project.review || '待复核',
+            confidentiality: project.confidentiality === 'confidential' ? 'secret' : (project.confidentiality || 'internal'),
+            visibility: (project.confidentiality && project.confidentiality !== 'internal') ? 'restricted' : (project.visibility || 'members'),
+            readers: Array.isArray(project.readers) ? project.readers : [],
+            tags: Array.isArray(project.tags) ? project.tags : [],
+            description: project.description || '',
+          };
+          const response = await this.apiFetch('/company-knowledge/projects/' + encodeURIComponent(project.id), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (response.ok) ok++;
+          else {
+            const err = await response.json().catch(() => ({}));
+            failed.push(`${project.name}（${err.detail || '失败'}）`);
+          }
+        }
+        await Promise.all([this.loadProjectDirectories(), this.loadDocuments()]);
+        this.clearSelection();
+        this.batchDepartmentTarget = '';
+        if (failed.length) {
+          ElementPlus.ElMessage.warning(`已归类 ${ok} 个项目到「${deptLabel}」，另有 ${failed.length} 个失败：${failed.slice(0, 3).join('、')}`);
+        } else {
+          ElementPlus.ElMessage.success(`已将 ${ok} 个项目批量归类到「${deptLabel}」。`);
+        }
+      } catch (error) {
+        ElementPlus.ElMessage.error(error.message || '批量归类失败，请重试。');
+      } finally {
+        this.batchDepartmentBusy = false;
+      }
+    },
     startProjectEditor(project = null) {
       this.editingProject = project; this.projectError = '';
       this.projectCreationDepartment=!project&&this.mode!=='cases'&&this.departmentPage?this.departmentFilter:'';
@@ -693,11 +1395,12 @@ const CompanyKnowledge = {
       this.projectEditorOpen = true;
     },
     async saveProjectDirectory() {
-      if (this.projectSaving) return;
+      if (this.projectSaving || this.projectDeleting) return;
       if(!this.editingProject&&this.projectCreationDepartment)this.projectForm.department=this.projectCreationDepartment;
       if(!this.editingProject&&!this.projectEditorIsCase&&!this.projectForm.department){this.projectError='请选择所属部门／栏目。';return;}
+      const wasEditing = !!this.editingProject;
       this.projectSaving = true; this.projectError = '';
-      try { const values = { ...this.projectForm, name: this.projectForm.name.trim(), tags: this.parseTags(this.projectForm.tagsText), readers: this.projectForm.readersText.split(/[,，\n]/).map(x => x.trim()).filter(Boolean) }; if (values.confidentiality !== 'internal') values.visibility = 'restricted'; const response = await this.apiFetch('/company-knowledge/projects' + (this.editingProject ? '/' + this.editingProject.id : ''), { method: this.editingProject ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || '项目保存失败'); this.projectEditorOpen = false; await this.loadDocuments(); this.departmentFilter=this.mode==='cases'?'':result.department||''; this.activeProjectId = result.id; this.activeFolderId = ''; this.projectDisplay = 'contents'; this.resetFilters(); }
+      try { const values = { ...this.projectForm, name: this.projectForm.name.trim(), tags: this.parseTags(this.projectForm.tagsText), readers: this.projectForm.readersText.split(/[,，\n]/).map(x => x.trim()).filter(Boolean) }; if (values.confidentiality !== 'internal') values.visibility = 'restricted'; const response = await this.apiFetch('/company-knowledge/projects' + (this.editingProject ? '/' + this.editingProject.id : ''), { method: this.editingProject ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || '项目保存失败'); this.projectEditorOpen = false; await this.loadDocuments(); if (this.fixedDepartmentContext && this.mode !== 'cases') this.departmentFilter = result.department || ''; if (!wasEditing) { this.activeProjectId = result.id; this.activeFolderId = ''; this.projectDisplay = 'contents'; } this.resetFilters(); }
       catch (error) { this.projectError = error.message; }
       finally { this.projectSaving = false; }
     },
@@ -814,10 +1517,11 @@ const CompanyKnowledge = {
         if (!this.service.access_allowed) throw new Error('当前账号不可使用公司知识库，请联系管理员检查账号状态。');
         if (!this.service.configured) throw new Error('公司知识库尚未配置，请联系管理员。');
         this.restoreRetryTracking();
+        this.restoreUserPreferences();
         try { this.favorites = JSON.parse(localStorage.getItem('companyKnowledgeFavorites:' + this.service.username) || '[]'); } catch { this.favorites = []; }
         if (!this.viewRestored) {
-          if(this.departmentEntryApplied)this.viewRestored=true;
-          else { this.restoreLibraryView();if(this.departmentEntry)this.openDepartment(this.departmentEntry.department); }
+          if(this.departmentEntryApplied || this.workEntryApplied)this.viewRestored=true;
+          else { this.restoreLibraryView();if(this.workEntry)this.applyWorkEntry(this.workEntry);else if(this.departmentEntry)this.openDepartment(this.departmentEntry.department); }
         }
         try { const saved=JSON.parse(sessionStorage.getItem('companyKnowledgeReturn:'+this.service.username)||'null');if(saved?.view&&['library','cases'].includes(saved.view.mode))this.returnLocation=saved; }catch{}
         if (sessionStorage.getItem('companyKnowledgeOpenMyProjects') === '1') {
@@ -827,46 +1531,57 @@ const CompanyKnowledge = {
         this.initialCatalogueLoad = this.loadDocuments();
         await Promise.all([this.initialCatalogueLoad, this.loadMyProjects(), this.loadAccessRequests()]);
         await this.loadRecentRetryTracking();
+        this.openPendingDeepLink();
         if (this.mode === 'cases') this.chatScope = 'experience';
         if(this.departmentEntryApplied)await this.refreshChatSessions();else await this.loadChatHistory();
       } catch (error) { this.serviceError = error.message; }
     },
-    async loadDocuments(more = false, refresh = false) {
-      if (this.loading) { this.catalogueRefreshQueued=true;return; }
+    async loadDocuments(more = false, refresh = false, silent = false) {
+      if (this.loading || (silent && this.silentRefreshing)) { if (refresh) this.catalogueRefreshQueued = true; return; }
       const mutation=this.catalogueMutation||0;
       const previousAccess = JSON.stringify(this.cloudDocuments.map(doc => [doc.id, doc.can_read, doc.version, doc.modified_at, doc.state]));
-      this.loading = true; this.serviceError = '';
+      if (silent) this.silentRefreshing = true;
+      else { this.loading = true; this.serviceError = ''; }
       const directories = this.loadProjectDirectories?.();
       try {
         let lastPage = more ? this.documentPage + 1 : Math.max(1, this.documentPage);
         const incoming = []; let result;
-        const readPage = async page => {
-          const response = await this.apiFetch('/company-knowledge/documents?page_number=' + page + '&page_size=100&local_only=true&refresh=' + (refresh && page === 1));
-          const value = await response.json();
-          if (response.status === 403) { this.newConversation(); this.chatSessions = []; this.service.access_allowed = false; }
-          if (!response.ok) throw new Error(value.detail || '资料加载失败。');
-          return value;
+        const readPage = async (page, attempt = 0) => {
+          try {
+            const response = await this.apiFetch('/company-knowledge/documents?page_number=' + page + '&page_size=100&local_only=true&refresh=' + (refresh && page === 1));
+            const value = await response.json();
+            if (response.status === 403) { this.newConversation(); this.chatSessions = []; this.service.access_allowed = false; }
+            if (!response.ok) throw new Error(value.detail || '资料加载失败。');
+            return value;
+          } catch (err) {
+            if (attempt < 1 && /failed to fetch|network|load failed/i.test(String(err?.message || ''))) {
+              await new Promise(r => setTimeout(r, 350));
+              return readPage(page, attempt + 1);
+            }
+            if (/failed to fetch|networkerror/i.test(String(err?.message || ''))) throw new Error('网络连接暂时中断，请点击重试。');
+            throw err;
+          }
         };
         const firstPage = more ? lastPage : 1;
         result = await readPage(firstPage); incoming.push(...result.documents);
         lastPage = Math.max(lastPage, Math.ceil(result.total_count / 100));
-        for (let page = firstPage + 1; result.documents.length && page <= lastPage; page += 3) {
-          const pages = Array.from({length:Math.min(3,lastPage-page+1)},(_,i)=>page+i);
-          const batch = await Promise.all(pages.map(readPage));
+        for (let page = firstPage + 1; result.documents.length && page <= lastPage; page += 2) {
+          const pages = Array.from({length:Math.min(2,lastPage-page+1)},(_,i)=>page+i);
+          const batch = await Promise.all(pages.map(p => readPage(p)));
           for (const value of batch) incoming.push(...value.documents);
         }
         if(mutation!==(this.catalogueMutation||0)){this.catalogueRefreshQueued=true;return;}
         this.cloudDocuments = [...new Map((more ? [...this.cloudDocuments, ...incoming] : incoming).map(doc => [doc.id, doc])).values()];
-        this.loadNotes?.(); this.totalDocuments = result.total_count; this.documentPage = lastPage;
-        this.categories = ['全部资料', ...new Set([...['项目原件', '研究成果', '方法与模板', '访谈纪要', '行业资料'], ...this.cloudDocuments.map(doc => doc.category)])]; this.serviceError = result.warning || '';
+        this.loadNotes?.(silent); this.totalDocuments = result.total_count; this.documentPage = lastPage;
+        this.categories = ['全部资料', ...new Set([...['项目原件', '研究成果', '方法与模板', '访谈纪要', '行业资料'], ...this.cloudDocuments.map(doc => doc.category)])]; if (!silent) this.serviceError = result.warning || '';
         if (this.selectedIds.some(id => !this.cloudDocuments.some(doc => doc.id === id && doc.can_read !== false))) {
           this.chatScopeUnavailable = true; this.chatError = '所选资料已删除或权限已变化，请重新选择资料。';
         }
         const currentAccess = JSON.stringify(this.cloudDocuments.map(doc => [doc.id, doc.can_read, doc.version, doc.modified_at, doc.state]));
         if (previousAccess !== currentAccess) this.invalidateContentSearch?.();
         if (previousAccess !== currentAccess && this.chatSessionId && !this.busy && !this.chatHistoryBusy) await this.loadChatHistory(this.chatSessionId);
-      } catch (error) { this.serviceError = error.message; }
-      finally { await directories; this.loading = false; if (!this.restoringView && this.libraryPageCount) this.libraryPage = Math.min(this.libraryPage, this.libraryPageCount);if(this.catalogueRefreshQueued&&this.requestsActive!==false){this.catalogueRefreshQueued=false;await this.loadDocuments();} }
+      } catch (error) { if (!silent) this.serviceError = error.message; }
+      finally { await directories; this.lastCataloguePoll = Date.now(); if (silent) this.silentRefreshing = false; else this.loading = false; if (!this.restoringView && this.libraryPageCount) this.libraryPage = Math.min(this.libraryPage, this.libraryPageCount);if(this.catalogueRefreshQueued&&this.requestsActive!==false){this.catalogueRefreshQueued=false;await this.loadDocuments();} }
     },
     async loadMyProjects() {
       try {
@@ -889,7 +1604,7 @@ const CompanyKnowledge = {
       finally { this.accessLoading = false; }
     },
     saveLibraryView() { if (!this.viewRestored || !this.service.username) return; try { localStorage.setItem('companyKnowledgeView:' + this.service.username, JSON.stringify(this.libraryView)); } catch {} },
-    restoreLibraryView() { this.restoringView = true; try { const saved = JSON.parse(localStorage.getItem('companyKnowledgeView:' + this.service.username) || '{}'); for (const key of ['departmentFilter','category','query','projectFilter','industryFilter','statusFilter','reviewFilter','tagFilter','dateFrom','dateTo']) if (typeof saved[key] === 'string') this[key] = saved[key]; if (['projects','files','contents'].includes(saved.projectDisplay)) this.projectDisplay = saved.projectDisplay; if (typeof saved.activeProjectId === 'string') this.activeProjectId = saved.activeProjectId; if (typeof saved.activeFolderId === 'string') this.activeFolderId = saved.activeFolderId; this.libraryLayout = 'list'; if (['home','library','chat','cases'].includes(saved.mode)) this.mode = saved.mode; if (saved.mode === 'chat' && saved.chatCollection === 'experience') this.chatScope = 'experience'; if ([10,20,50].includes(saved.libraryPageSize)) this.libraryPageSize = saved.libraryPageSize; if (Number.isInteger(saved.libraryPage) && saved.libraryPage > 0) this.libraryPage = saved.libraryPage; if (['created_at','modified_at'].includes(saved.dateField)) this.dateField = saved.dateField; if (['updated','title'].includes(saved.sortOrder)) this.sortOrder = saved.sortOrder; if (typeof saved.fixedDepartmentContext === 'boolean') this.fixedDepartmentContext = saved.fixedDepartmentContext; if (typeof saved.favoritesOnly === 'boolean') this.favoritesOnly = saved.favoritesOnly; if (typeof saved.mineOnly === 'boolean') this.mineOnly = saved.mineOnly; } catch {} try { const history = JSON.parse(localStorage.getItem('companyKnowledgeReading:' + this.service.username) || '[]'); this.readingHistory = Array.isArray(history) ? history.filter(id => typeof id === 'string').slice(0, 12) : []; } catch {} if(this.departmentFilter!=='unassigned'&&!this.departmentOptions.some(item=>item.id===this.departmentFilter))this.departmentFilter='';this.viewRestored = true; if (this.$nextTick) this.$nextTick(() => { this.restoringView = false; }); else this.restoringView = false; },
+    restoreLibraryView() { this.restoringView = true; try { const saved = JSON.parse(localStorage.getItem('companyKnowledgeView:' + this.service.username) || '{}'); for (const key of ['departmentFilter','category','query','projectFilter','industryFilter','fileTypeFilter','permissionFilter','personFilter','statusFilter','reviewFilter','tagFilter','dateFrom','dateTo']) if (typeof saved[key] === 'string') this[key] = saved[key]; if (['projects','files','contents'].includes(saved.projectDisplay)) this.projectDisplay = saved.projectDisplay; if (typeof saved.activeProjectId === 'string') this.activeProjectId = saved.activeProjectId; if (typeof saved.activeFolderId === 'string') this.activeFolderId = saved.activeFolderId; this.libraryLayout = 'list'; if (['home','library','chat','cases'].includes(saved.mode)) this.mode = saved.mode; if (saved.mode === 'chat' && saved.chatCollection === 'experience') this.chatScope = 'experience'; if ([20,50,100].includes(saved.libraryPageSize)) this.libraryPageSize = saved.libraryPageSize; if (Number.isInteger(saved.libraryPage) && saved.libraryPage > 0) this.libraryPage = saved.libraryPage; if (['created_at','modified_at'].includes(saved.dateField)) this.dateField = saved.dateField; if (['updated','title'].includes(saved.sortOrder)) this.sortOrder = saved.sortOrder; if (typeof saved.fixedDepartmentContext === 'boolean') this.fixedDepartmentContext = saved.fixedDepartmentContext; if (typeof saved.favoritesOnly === 'boolean') this.favoritesOnly = saved.favoritesOnly; if (typeof saved.mineOnly === 'boolean') this.mineOnly = saved.mineOnly; } catch {} try { const history = JSON.parse(localStorage.getItem('companyKnowledgeReading:' + this.service.username) || '[]'); this.readingHistory = Array.isArray(history) ? history.filter(id => typeof id === 'string').slice(0, 20) : []; } catch {} if(this.departmentFilter!=='unassigned'&&!this.departmentOptions.some(item=>item.id===this.departmentFilter))this.departmentFilter='';this.viewRestored = true; this.emitWorkView(); if (this.$nextTick) this.$nextTick(() => { this.restoringView = false; }); else this.restoringView = false; },
     scrollLibraryTop() { this.$nextTick?.(() => { if (this.$refs?.documentTable) this.$refs.documentTable.scrollTop = 0; }); },
     changeLibraryPage(page) { this.libraryPage = Math.max(1, Math.min(page, this.libraryPageCount)); this.scrollLibraryTop(); },
     async askLibrary() {
@@ -943,7 +1658,7 @@ const CompanyKnowledge = {
     browseHomeStatus(kind) { this.browseLibrary(); this.showAllFiles(); if (kind === 'review') this.reviewFilter = '待复核'; else if (kind === 'attention') this.statusFilter = this.failedCount ? 'failed' : this.documents.find(doc => ['queued', 'uploading', 'parsing', 'indexing'].includes(doc.state))?.state || ''; else if (kind === 'ready') this.statusFilter = 'ready'; },
     openHomeLibrary() { this.browseLibrary(); this.showAllFiles?.(); },
     searchHomeDocuments() { this.openHomeLibrary(); this.query = this.homeSearch.trim(); this.libraryPage = 1; },
-    projectCardDate(value, full = false) { if (!value) return '—'; const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—'; return full ? date.toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false}) : date.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai'}); },
+    projectCardDate(value, full = false) { if (!value) return '—'; const date = new Date(value); if (!Number.isFinite(date.getTime())) return '—'; return full ? date.toLocaleString('zh-CN', {timeZone:'Asia/Shanghai', hour12:false}) : this.formatIsoDate(value); },
     beginResearch(question) { if (this.busy) return; const text = typeof question === 'string' ? question.trim() : this.homeQuestion.trim(); if (!text) return; this.changeScope([]); this.mode = 'chat'; this.homeQuestion = ''; this.sendQuestion(text); },
     prepareResearch(kind) {
       if (this.busy) return;
@@ -956,12 +1671,35 @@ const CompanyKnowledge = {
     viewUploaded() { this.searchMode='metadata'; const experience = this.quickCapture || (this.uploadTargetProject ? this.caseCategories.includes(this.uploadTargetProject.category) : this.caseCategories.includes(this.uploadForm.category)); this.activeProjectId=this.quickCapture ? this.projectDirectories.find(p=>p.name==='随手记录 · 待整理'&&p.owner===this.service.username&&this.caseCategories.includes(p.category))?.id || '' : this.uploadTargetProjectId;this.activeFolderId=this.quickCapture?'':this.uploadTargetFolderId;this.projectDisplay=this.activeProjectId?'contents':'projects';this.libraryIntent=''; this.resetFilters(); this.selectCategory('全部资料',true); this.mode = experience ? 'cases' : 'library';this.departmentFilter=experience?'':this.uploadForm.department||''; this.uploadOpen = false; },
     showMode(mode) { this.mode = mode; },
     selectSpace(id) { this.space = this.space === id ? 'all' : id; },
-    resetFilters() { this.searchMode='metadata'; this.tagFilter = ''; this.dateFrom = ''; this.dateTo = ''; this.recentUploadIds = []; this.query = ''; this.space = 'all'; this.favoritesOnly = false; this.mineOnly = false; this.projectFilter = ''; this.industryFilter = ''; this.statusFilter = ''; this.reviewFilter = ''; },
+    setWorkFilter(value) {
+      if (value === 'favorites') {
+        this.statusFilter = '';
+        this.favoritesOnly = true;
+        if (this.showingProjects) this.projectDisplay = 'files';
+      } else if (value === 'failed') {
+        this.favoritesOnly = false;
+        this.statusFilter = 'failed';
+        if (this.showingProjects) this.projectDisplay = 'files';
+      } else {
+        this.favoritesOnly = false;
+        this.statusFilter = '';
+        if (!this.activeProjectId && this.projectDisplay === 'files') this.projectDisplay = 'projects';
+      }
+      this.libraryPage = 1;
+      this.emitWorkView();
+    },
+    clearAllFilters() {
+      const wasWorkFileView = !this.activeProjectId && (this.favoritesOnly || this.statusFilter === 'failed');
+      this.resetFilters();
+      if (wasWorkFileView) this.projectDisplay = 'projects';
+      this.emitWorkView();
+    },
+    resetFilters() { this.searchMode='metadata'; if (!this.fixedDepartmentContext) this.departmentFilter = ''; this.advancedFiltersOpen = false; this.filterDrawerOpen = false; this.tagFilter = ''; this.dateFrom = ''; this.dateTo = ''; this.recentUploadIds = []; this.query = ''; this.space = 'all'; this.favoritesOnly = false; this.mineOnly = false; this.personFilter = ''; this.projectFilter = ''; this.industryFilter = ''; this.fileTypeFilter = ''; this.permissionFilter = ''; this.statusFilter = ''; this.reviewFilter = ''; },
     toggleFavorite(id) { this.favorites = this.favorites.includes(id) ? this.favorites.filter(x => x !== id) : [...this.favorites, id]; try { localStorage.setItem('companyKnowledgeFavorites:' + this.service.username, JSON.stringify(this.favorites)); } catch {} },
     async openDocument(doc) {
       if (!doc.can_read) { await this.requestAccess(doc); return; }
       if (doc.format === 'H5') { this.$emit('open-h5', doc); return; }
-      this.readingHistory = [doc.id, ...this.readingHistory.filter(id => id !== doc.id)].slice(0, 12);
+      this.readingHistory = [doc.id, ...this.readingHistory.filter(id => id !== doc.id)].slice(0, 20);
       try { localStorage.setItem('companyKnowledgeReading:' + this.service.username, JSON.stringify(this.readingHistory)); } catch {}
       this.readerImageZoom=100;this.readerSheet=null;this.readerOriginalCode='';this.readerLocation = null; this.readerFind = '';this.readerOriginalFind='';this.readerSearchQuery='';this.readerSearchStatus='';this.readerSearchIndex=0;this.readerHasMore=false;this.readerExcerptError='';this.readerOriginalError=''; this.readerFocus = false; this.locating = false; this.releaseReader(); this.selectedDoc = { ...doc, references: this.allReferences.filter(ref => ref.document_id === doc.cloud_id) };
       this.readerMode = doc.has_original ? 'original' : 'excerpts'; this.readerTrace = ''; this.readerOriginalLoading = false;
@@ -1318,6 +2056,7 @@ const CompanyKnowledge = {
           this.selectedIds=this.selectedIds.filter(id=>id!==doc.id);
           this.versionSequence++;this.versionRows=this.versionRows.filter(row=>row.id!==doc.id);
           if(this.selectedDoc?.id===doc.id)this.readerOpen=false;
+          if(this.detailDrawerDoc?.id===doc.id)this.detailDrawerDoc=null;
           if(this.editingDoc?.id===doc.id)this.metadataOpen=false;
           if(this.fileClipboard?.id===doc.id)this.clearFileClipboard();
           this.invalidateContentSearch?.();this.newConversation();
@@ -1447,13 +2186,94 @@ const CompanyKnowledge = {
       catch (error) { if (generation === this.chatGeneration) this.chatError = error.message; }
       finally { if (generation === this.chatGeneration) this.chatHistoryBusy = false; }
     },
-    async deleteConversation() {
-      if (!this.chatSessionId || this.busy || this.chatHistoryBusy) return;
-      try { await ElementPlus.ElMessageBox.confirm('删除当前研究对话及其任务摘要？资料文件和其他会话不受影响。', '删除研究对话', {type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'}); } catch { return; }
-      const sessionId = this.chatSessionId, generation = ++this.chatGeneration; this.chatHistoryBusy = true;
-      try { const response = await this.apiFetch('/company-knowledge/conversations/' + encodeURIComponent(sessionId), {method:'DELETE'}); const data = await response.json(); if (!response.ok) throw new Error(data.detail || '删除失败。'); if (!this.chatDisposed && generation === this.chatGeneration) this.applyChatSnapshot(data); }
-      catch (error) { if (generation === this.chatGeneration) this.chatError = error.message; }
-      finally { if (generation === this.chatGeneration) this.chatHistoryBusy = false; }
+    async renameConversation(session) {
+      const sessionId = session?.id || this.chatSessionId;
+      if (!sessionId || this.busy || this.chatHistoryBusy) return;
+      const currentTitle = session?.title || this.chatSessions.find(item => item.id === sessionId)?.title || '';
+      let nextTitle = '';
+      try {
+        const res = await ElementPlus.ElMessageBox.prompt('请输入新的对话标题（最多 120 字）', '重命名对话', {
+          inputValue: currentTitle, confirmButtonText: '保存', cancelButtonText: '取消',
+          inputValidator: val => (val && val.trim().length > 0 && val.trim().length <= 120) || '标题不能为空且不超过 120 字',
+        });
+        nextTitle = res.value.trim();
+      } catch { return; }
+      if (!nextTitle || nextTitle === currentTitle) return;
+      this.chatHistoryBusy = true;
+      try {
+        const response = await this.apiFetch('/company-knowledge/conversations/' + encodeURIComponent(sessionId), {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: nextTitle }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || '重命名失败。');
+        this.chatSessions = data.sessions || this.chatSessions.map(item => item.id === sessionId ? { ...item, title: nextTitle } : item);
+        ElementPlus.ElMessage.success('对话标题已更新。');
+      } catch (error) { ElementPlus.ElMessage.error(error.message); }
+      finally { this.chatHistoryBusy = false; }
+    },
+    handleSessionCommand(cmd, session) {
+      if (cmd === 'rename') this.renameConversation(session);
+      else if (cmd === 'delete') this.deleteConversation(session);
+    },
+    formatAnswerAsTable(message) {
+      const idx = this.messages.indexOf(message);
+      let prevUser = '';
+      for (let i = idx - 1; i >= 0; i--) {
+        if (this.messages[i].role === 'user' && this.messages[i].text?.trim()) { prevUser = this.messages[i].text.trim(); break; }
+      }
+      const prompt = prevUser
+        ? `请根据当前资料，将上一问「${prevUser.slice(0, 300)}」的答案整理为表格，每行注明来源引用，缺失项明确标注，保留单位和期间。`
+        : '请根据当前资料把刚才问题的答案整理为表格，每行注明来源引用，缺失项明确标注，保留单位和期间。';
+      this.sendQuestion(prompt);
+    },
+    autoGrowComposer() {
+      const el = this.$refs.composer;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = Math.min(180, Math.max(48, el.scrollHeight)) + 'px';
+    },
+    jumpLibraryPage() {
+      const n = Number(this.pageJumpInput);
+      if (Number.isInteger(n) && n >= 1 && n <= this.libraryPageCount) this.changeLibraryPage(n);
+      this.pageJumpInput = '';
+    },
+    citedReferenceGroups(message) {
+      const groups = this.referenceGroups(message.references || []);
+      const cited = new Set();
+      for (const m of String(message.text || '').matchAll(/\[(?:id_)?(\d+)\]/g)) cited.add(Number(m[1]));
+      if (!cited.size) return groups;
+      const used = groups.filter(g => g.references.some(r => cited.has(Number(r.id))));
+      return used.length ? used : groups;
+    },
+    async deleteConversation(session) {
+      const sessionId = session?.id || this.chatSessionId;
+      if (!sessionId || this.busy || this.chatHistoryBusy) return;
+      const title = session?.title || this.chatSessions.find(item => item.id === sessionId)?.title || '当前研究对话';
+      const generation = ++this.chatGeneration;
+      this.chatHistoryBusy = true;
+      try {
+        try {
+          await ElementPlus.ElMessageBox.confirm('要删除「' + title + '」及其任务摘要吗？', '删除研究对话',
+            { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' });
+        } catch { return; }
+        if (this.chatDisposed || generation !== this.chatGeneration) return;
+        const response = await this.apiFetch('/company-knowledge/conversations/' + encodeURIComponent(sessionId), { method: 'DELETE' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || '删除失败。');
+        if (this.chatDisposed || generation !== this.chatGeneration) return;
+        this.chatSessionsSequence++;
+        this.chatSessionsLoading = false;
+        if (this.chatSessionId === sessionId) {
+          this.draft = '';
+          this.applyChatSnapshot(data);
+        } else {
+          this.chatSessions = data.sessions || [];
+        }
+      } catch (error) {
+        if (!this.chatDisposed && generation === this.chatGeneration) ElementPlus.ElMessage.error(error.message);
+      } finally {
+        if (generation === this.chatGeneration) this.chatHistoryBusy = false;
+      }
     },
     scrollChat(force = false) { this.$nextTick(() => { const feed = this.$refs.chatFeed; if (feed && (force || this.chatAtBottom)) { feed.scrollTop = feed.scrollHeight; this.chatAtBottom = true; } }); },
     onChatScroll() { const feed = this.$refs.chatFeed; if (feed) this.chatAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90; },
@@ -1470,7 +2290,10 @@ const CompanyKnowledge = {
         const blob = await response.blob();
         if (this.chatDisposed || generation !== this.chatGeneration || sessionId !== this.chatSessionId || sentToken !== localStorage.getItem('accessToken')) return;
         const url = URL.createObjectURL(blob), link = document.createElement('a');
-        link.href = url; link.download = '知识库回答-' + message.id + (format === 'xlsx' ? '-表格' + (tableIndex+1) : '') + '.' + format;
+        const headerName = response.headers?.get('X-Download-Filename');
+        let downloadName = '知识库回答-' + message.id + (format === 'xlsx' ? '-表格' + (tableIndex+1) : '') + '.' + format;
+        if (headerName) { try { downloadName = decodeURIComponent(headerName); } catch {} }
+        link.href = url; link.download = downloadName;
         document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (error) { if (!this.chatDisposed && generation === this.chatGeneration) ElementPlus.ElMessage.error(error.message); }
       finally { message.exportBusy = false; }
@@ -1544,97 +2367,380 @@ const CompanyKnowledge = {
     onComposerKey(event) { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); this.sendQuestion(); } }
   },
   template: `
-    <div class="ckb-workspace ckb-workbench" :data-simple-home="mode === 'home'" :class="['ckb-view-' + mode, { 'ckb-chat-workspace': mode === 'chat', 'ckb-motion-paused': motionPaused }]" :data-view="mode" :data-theme="theme">
-      <nav class="ckb-navigation" aria-label="知识库导航"><div v-if="departmentPage" class="ckb-directory-path" role="navigation" aria-label="当前部门位置"><button type="button" aria-label="返回公司知识库" :disabled="busy" @click="openHome">公司知识库</button><i class="fa-solid fa-angle-right" aria-hidden="true"></i><span aria-current="page">{{ departmentName }}</span></div><div v-show="!departmentPage" class="ckb-tabs" role="tablist" aria-label="知识库视图" @keydown="navigateTabs"><span class="ckb-tab-indicator" aria-hidden="true" :style="tabIndicatorStyle"></span>
+    <div class="ckb-workspace ckb-workbench ckb-simple-library" :data-simple-home="mode === 'home'" :class="['ckb-view-' + mode, { 'ckb-chat-workspace': mode === 'chat', 'ckb-motion-paused': motionPaused }]" :data-view="mode" :data-theme="theme">
+      <nav class="ckb-navigation" aria-label="知识库导航"><div class="ckb-nav-left"><div v-if="departmentPage" class="ckb-directory-path" role="navigation" aria-label="当前部门位置"><button type="button" aria-label="返回公司知识库" :disabled="busy" @click="openHome">公司知识库</button><i class="fa-solid fa-angle-right" aria-hidden="true"></i><span aria-current="page">{{ departmentName }}</span></div><div v-if="!departmentPage" class="ckb-tabs" role="tablist" aria-label="知识库视图" @keydown="navigateTabs"><span class="ckb-tab-indicator" aria-hidden="true" :style="tabIndicatorStyle"></span>
         <button id="ckb-home-tab" role="tab" aria-label="知识库首页" :aria-selected="mode === 'home'" :tabindex="mode === 'home' ? 0 : -1" :class="{ active: mode === 'home' }" @click="openHome"><i class="fa-solid fa-compass" aria-hidden="true"></i><span class="ckb-tab-copy"><strong>知识库首页</strong></span></button>
         <button id="ckb-library-tab" role="tab" aria-label="总资料库" :aria-selected="mode === 'library'" :tabindex="mode === 'library' ? 0 : -1" :class="{ active: mode === 'library' }" @click="browseLibrary"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span class="ckb-tab-copy"><strong>总资料库</strong></span><em>{{ libraryCount }}</em></button>
         <button id="ckb-chat-tab" role="tab" aria-label="智能问答" :aria-selected="mode === 'chat'" :tabindex="mode === 'chat' ? 0 : -1" :class="{ active: mode === 'chat' }" @click="openChat"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span class="ckb-tab-copy"><strong>智能问答</strong></span></button>
         <button id="ckb-cases-tab" role="tab" aria-label="经验沉淀" :aria-selected="mode === 'cases'" :tabindex="mode === 'cases' ? 0 : -1" :class="{ active: mode === 'cases' }" @click="browseCases()"><i class="fa-solid fa-cubes" aria-hidden="true"></i><span class="ckb-tab-copy"><strong><span class="ckb-experience-dot" aria-hidden="true"></span>经验沉淀</strong></span><em>{{ caseCount }}</em></button>
-      </div><div class="ckb-nav-actions"><button class="ckb-request-center-button" @click="openRecycle()" aria-label="回收站"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>回收站</button><button class="ckb-theme-toggle" aria-label="切换知识库主题" :aria-pressed="theme === 'dark'" :title="theme === 'light' ? '切换为深色主题' : '切换为浅色主题'" @click="setTheme(theme === 'light' ? 'dark' : 'light')"><i :class="theme === 'light' ? 'fa-regular fa-moon' : 'fa-regular fa-sun'" aria-hidden="true"></i></button><button v-if="service.is_admin" class="ckb-request-center-button" aria-label="操作记录" @click="openAudit()"><i aria-hidden="true" class="fa-solid fa-clock-rotate-left"></i>操作记录</button><button class="ckb-request-center-button" @click="requestCenterOpen = true; loadAccessRequests()"><i aria-hidden="true" class="fa-regular fa-bell"></i>{{ service.is_admin ? '权限审批' : '我的申请' }}<span v-if="pendingAccessCount">{{ pendingAccessCount }}</span></button><span class="ckb-connection" role="status" :title="canAsk ? '知识库已连接' : serviceError ? '连接未就绪' : '正在连接知识库'" :aria-label="canAsk ? '知识库已连接' : serviceError ? '连接未就绪' : '正在连接知识库'"><span :class="{ online: canAsk }"></span><span v-if="!canAsk">{{ serviceError ? '连接未就绪' : '正在连接知识库' }}</span></span></div></nav>
+      </div></div><div class="ckb-nav-actions"><button class="ckb-request-center-button" @click="openRecycle()" aria-label="回收站"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>回收站</button><button class="ckb-theme-toggle" aria-label="切换知识库主题" :aria-pressed="theme === 'dark'" :title="theme === 'light' ? '切换为深色主题' : '切换为浅色主题'" @click="setTheme(theme === 'light' ? 'dark' : 'light')"><i :class="theme === 'light' ? 'fa-regular fa-moon' : 'fa-regular fa-sun'" aria-hidden="true"></i></button><button v-if="service.is_admin" class="ckb-request-center-button" aria-label="操作记录" @click="openAudit()"><i aria-hidden="true" class="fa-solid fa-clock-rotate-left"></i>操作记录</button><button class="ckb-request-center-button" @click="requestCenterOpen = true; loadAccessRequests()"><i aria-hidden="true" class="fa-regular fa-bell"></i>{{ service.is_admin ? '权限审批' : '我的申请' }}<span v-if="pendingAccessCount" class="ckb-badge-count">{{ pendingAccessCount }}</span></button><span class="ckb-connection" role="status" :title="canAsk ? '知识库已连接' : serviceError ? '连接未就绪' : '正在连接知识库'" :aria-label="canAsk ? '知识库已连接' : serviceError ? '连接未就绪' : '正在连接知识库'"><span :class="{ online: canAsk }"></span><span v-if="!canAsk">{{ serviceError ? '连接未就绪' : '正在连接知识库' }}</span></span></div></nav>
       <div v-if="serviceError" class="ckb-service-error" role="alert">{{ serviceError }} <button @click="loadService">重试</button></div>
       <section v-if="mode === 'home'" class="ckb-simple-home" role="tabpanel" aria-labelledby="ckb-home-tab">
-        <section class="ckb-simple-search-panel" aria-label="查找资料">
-          <form @submit.prevent="searchHomeDocuments">
+        <header class="ckb-page-intro"><h2>公司知识库</h2><p>查找已有资料，整理项目文件，基于来源开展研究。</p></header>
+        <section class="ckb-home-hero" aria-label="快捷搜索与操作">
+          <form class="ckb-home-search-form" @submit.prevent="searchHomeDocuments">
             <label class="ckb-simple-search-label" for="ckb-home-search">搜索资料</label>
-            <div class="ckb-simple-search-row"><input id="ckb-home-search" v-model="homeSearch" type="search" maxlength="200" placeholder="文件名、项目或行业" :disabled="!canAsk"><button type="submit" class="ckb-simple-button is-primary" aria-label="搜索资料" :disabled="!canAsk">搜索</button></div>
+            <div class="ckb-home-search-box">
+              <i class="fa-solid fa-magnifying-glass ckb-home-search-ico" aria-hidden="true"></i>
+              <input id="ckb-home-search" v-model="homeSearch" type="search" maxlength="200" placeholder="搜索文件名、项目、行业或关键词…" :disabled="!canAsk">
+              <kbd class="ckb-home-kbd" aria-hidden="true">Ctrl+K</kbd>
+              <button type="submit" class="ckb-home-search-submit" aria-label="搜索资料" :disabled="!canAsk">搜索</button>
+            </div>
           </form>
-          <div class="ckb-simple-tools-actions"><button class="ckb-simple-button is-primary" aria-label="选择项目上传" :disabled="!canAsk" @click="browseLibrary"><i class="fa-solid fa-plus" aria-hidden="true"></i>选择项目上传</button></div>
+          <div class="ckb-home-hero-actions">
+            <button type="button" class="ckb-home-act" :disabled="!canAsk" @click="startUpload"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i><span>上传文件</span></button>
+            <button type="button" class="ckb-home-act" :disabled="!canAsk" @click="startProjectEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>新建项目</span></button>
+            <button type="button" class="ckb-home-act is-ai" :disabled="!canAsk" @click="openChat"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>智能问答</span></button>
+            <button type="button" class="ckb-home-act is-primary" :disabled="!canAsk" @click="browseLibrary"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>进入总资料库</span></button>
+          </div>
         </section>
-        <div class="ckb-simple-overview">
-        <section class="ckb-simple-recent" aria-label="最近资料" :aria-busy="loading">
-          <header><div class="ckb-home-activity-tabs" role="group" aria-label="最近资料切换"><button type="button" :aria-pressed="homeActivityTab === 'updated'" @click="homeActivityTab = 'updated'">最近更新</button><button type="button" :aria-pressed="homeActivityTab === 'viewed'" @click="homeActivityTab = 'viewed'">最近浏览</button></div><button class="ckb-simple-link" @click="openHomeLibrary">查看全部</button></header>
-          <ul v-if="homeActivityDocuments.length" class="ckb-simple-files">
-            <li v-for="doc in homeActivityDocuments" :key="doc.id"><span class="ckb-simple-format" role="img" :aria-label="doc.format || '文件'" :title="doc.format || '文件'"><i :class="['ckb-file-type-icon', 'filetype-' + fileTypeKind(doc), fileTypeIcon(doc)]" aria-hidden="true"></i></span><button class="ckb-simple-file-name" :title="displayDocumentTitle(doc)" @click="openDocument(doc)"><strong>{{ displayDocumentTitle(doc) }}</strong><span>{{ doc.project || doc.category || '未归类' }}</span></button><div class="ckb-simple-file-meta"><span class="ckb-simple-review">{{ doc.review || '待复核' }}</span><time>{{ doc.date }}</time></div></li>
-          </ul>
-          <div v-else class="ckb-simple-empty"><strong>{{ loading ? '正在加载资料…' : homeActivityTab === 'viewed' ? '暂无浏览记录' : '暂无可访问资料' }}</strong><button class="ckb-simple-button" @click="openHomeLibrary">打开资料库</button></div>
-        </section>
-        <section class="ckb-home-projects" aria-label="项目快捷入口"><header><h3>项目快捷入口</h3><button class="ckb-simple-link" @click="browseLibrary">全部项目 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></header><p v-if="projectLoading && !collectionProjects.length" role="status">正在加载项目…</p><p v-else-if="!collectionProjects.length">暂无可访问项目</p><button v-for="project in collectionProjects.slice(0,6)" :key="project.id" class="ckb-home-project-link" @click="openDirectory(project)"><i class="fa-regular fa-folder-open" aria-hidden="true"></i><span>{{ project.name }}</span><small>{{ project.document_count }} 份资料</small><i class="fa-solid fa-angle-right" aria-hidden="true"></i></button></section>
-        </div>
-      </section>
-      <section v-if="mode === 'library' || mode === 'cases'" :key="mode" class="ckb-library-layout ckb-view-panel" :class="{ 'ckb-cases-layout': mode === 'cases' }" :role="departmentPage ? 'region' : 'tabpanel'" :aria-label="departmentPage ? departmentName + '资料' : undefined" :aria-labelledby="departmentPage ? undefined : mode === 'cases' ? 'ckb-cases-tab' : 'ckb-library-tab'">
-        <aside class="ckb-library-sidebar"><div class="ckb-rail-brand"><span><i aria-hidden="true" :class="mode === 'cases' ? 'fa-solid fa-cubes' : 'fa-solid fa-layer-group'"></i></span><div>{{ mode === 'cases' ? '经验档案' : '资料空间' }}</div></div><span class="ckb-aside-label">知识分类</span>
-          <button v-for="item in visibleCategories" :key="item" :class="{ active: category === item && !mineOnly && !favoritesOnly }" @click="selectCategory(item)">{{ item === '全部资料' && mode === 'cases' ? '全部经验' : item }}<small>{{ item === '全部资料' ? (mode === 'cases' ? caseCount : collectionDocuments.length) : collectionDocuments.filter(doc => doc.category === item).length }}</small></button>
-          <div class="ckb-sidebar-divider"></div><span class="ckb-aside-label">我的工作</span>
-          <button v-if="mode==='cases'" :class="{active:mineOnly}" @click="browseMyNotes">我的笔记<small>{{myExperienceCount}}</small></button><button v-else :class="{ active: mineOnly }" @click="browseMyProject()">我的项目<small>{{ collectionMineCount }}</small></button>
-          <button :class="{ active: favoritesOnly }" @click="selectFavorites">我的收藏<small>{{ collectionFavoritesCount }}</small></button>
-          <button :class="{ active: statusFilter === 'failed' }" @click="selectFailed">处理失败<small>{{ failedCount }}</small></button>
-          <p>资料按账号权限展示。项目和行业用于归类筛选。</p>
-        </aside>
-        <div class="ckb-library-content" tabindex="0" @contextmenu="directoryFileContext($event)" @keydown="directoryFileKey" :class="{'ckb-sparse-space': showingProjects ? visibleProjectDirectories.length &lt; 3 : filteredDocuments.length &lt; 3}"><div class="ckb-archive-scene" aria-hidden="true"><svg viewBox="0 0 600 500" fill="none"><g stroke="currentColor" stroke-width="1"><circle cx="310" cy="248" r="186" stroke-dasharray="3 12"/><circle cx="310" cy="248" r="150"/><path d="M85 248H535M310 23V473" stroke-dasharray="2 9"/><path d="M202 190V165Q202 153 214 153H273L296 174H409Q421 174 421 186V333Q421 345 409 345H214Q202 345 202 333Z"/><path d="M233 220V147Q233 139 241 139H341L374 171V220M341 139V174H374M255 181H312M255 195H344"/><path d="M190 220H432L416 337Q415 345 405 345H218Q208 345 207 336Z"/><path d="M280 273L310 257L340 273L310 289ZM280 285L310 301L340 285M280 297L310 313L340 297"/><path d="M116 178H164L190 220M432 272H473L500 302M292 345V389H358"/><circle cx="116" cy="178" r="4"/><circle cx="500" cy="302" r="4"/><circle cx="358" cy="389" r="4"/></g></svg></div><nav v-if="!showingProjects" class="ckb-directory-path" aria-label="项目目录路径"><button class="ckb-directory-up" aria-label="返回上一级" @click="goUpDirectory"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i>返回上一级</button><span class="ckb-breadcrumb-divider" aria-hidden="true">|</span><button :title="mode==='cases'?'返回经验空间':'返回项目空间'" @click="showProjectRoot">{{mode==='cases'?'经验空间':departmentPage?departmentName:'项目空间'}}</button><template v-if="activeProject"><i class="fa-solid fa-angle-right" aria-hidden="true"></i><button v-if="activeFolderId" :title="'返回项目：'+activeProject.name" @click="openDirectory(activeProject)">{{ activeProject.name }}</button><span v-else aria-current="page">{{ activeProject.name }}</span><template v-for="(folder,index) in directoryBreadcrumbs" :key="folder.id"><i class="fa-solid fa-angle-right" aria-hidden="true"></i><button v-if="index<directoryBreadcrumbs.length-1" :title="'返回目录：'+folder.name" @click="openDirectory(activeProject,folder.id)">{{ folder.name }}</button><span v-else aria-current="page">{{ folder.name }}</span></template></template><span v-else aria-current="page">{{mode==='cases'&&mineOnly?'我的笔记':favoritesOnly?'我的收藏':statusFilter==='failed'?'处理失败':mode==='cases'?'经验资料':departmentPage?'本部门全部文件':'全部文件'}}</span></nav><header class="ckb-library-heading"><div><h2>{{ searchMode === 'content' ? '正文搜索' : activeProject ? (directoryBreadcrumbs.at(-1)?.name || activeProject.name) : mode==='cases'&&mineOnly ? '我的笔记' : showingProjects ? (mineOnly ? '我的项目' : mode === 'cases' ? '经验空间' : departmentName || '项目空间') : favoritesOnly ? '我的收藏' : statusFilter==='failed' ? '处理失败' : mode==='cases' ? '经验资料' : departmentPage ? '本部门全部文件' : '全部文件' }}</h2><span class="ckb-heading-count">{{ searchMode === 'content' ? (contentSearched ? contentTotal + ' 个片段' : '当前库') : mode==='cases'&&mineOnly ? libraryRows.length+' 条笔记与经验' : showingProjects ? visibleProjectDirectories.length + ' 个项目 · ' + filteredDocuments.length + ' 份独立文件' : visibleFolders.length + ' 个目录 · ' + libraryRows.length + ' 条资料' }}</span></div><div class="ckb-library-tools"><button v-if="fileClipboard" class="ckb-button ckb-button-outline" :disabled="!canPasteFiles" @click="pasteFile"><i class="fa-regular fa-paste" aria-hidden="true"></i>{{clipboardBusy?'粘贴中…':'粘贴'}}</button><label class="ckb-search"><i aria-hidden="true" class="fa-solid fa-magnifying-glass"></i><input v-model="query" aria-label="搜索知识库资料" :placeholder="searchMode === 'content' ? '搜索正文内容，按 Enter 查看相关片段' : activeProject ? '搜索当前目录及下级的文件或目录' : mode==='cases' ? '搜索经验、笔记或项目' : departmentPage ? '搜索本部门的项目或文件' : '搜索项目或文件'" @keydown.enter="searchMode === 'content' &amp;&amp; searchContent()"><button v-if="query" aria-label="清空搜索" @click="query = ''">×</button></label><button class="ckb-button ckb-button-outline ckb-refresh-action" aria-label="刷新" :title="loading ? '正在刷新资料' : '刷新资料'" :disabled="loading || !canAsk" @click="loadDocuments(false, true)"><i class="fa-solid fa-rotate-right" :class="{'fa-spin':loading}" aria-hidden="true"></i><span>{{ loading ? '加载中…' : '刷新' }}</span></button><template v-if="activeProject"><button class="ckb-button ckb-button-outline" :disabled="!activeProject.can_manage || !canAsk" :aria-describedby="!activeProject.can_manage ? 'ckb-directory-write-policy' : undefined" :title="activeProject.can_manage ? '在当前目录下新建目录' : '仅项目创建者或管理员可新建目录'" @click="startFolderEditor()"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i>{{ activeFolderId ? '新建子目录' : '新建目录' }}</button><button v-if="activeProject.can_manage" class="ckb-directory-settings" aria-label="编辑项目" title="项目设置" @click="startProjectEditor(activeProject)"><i class="fa-solid fa-sliders" aria-hidden="true"></i></button><button class="ckb-button ckb-button-primary" aria-label="上传文件" :disabled="!activeProject.can_manage || !canAsk" :aria-describedby="!activeProject.can_manage ? 'ckb-directory-write-policy' : undefined" :title="activeProject.can_manage ? '上传到当前目录' : '仅项目创建者或管理员可上传文件'" @click="startUpload"><i class="fa-solid fa-plus" aria-hidden="true"></i>上传文件</button></template><template v-else><button class="ckb-button ckb-button-outline" :disabled="!canAsk" @click="startUpload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>上传文件</button><button class="ckb-button ckb-button-primary" :disabled="!canAsk" @click="startProjectEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i>创建项目</button></template></div></header><p v-if="activeProject &amp;&amp; !activeProject.can_manage" id="ckb-directory-write-policy" class="ckb-directory-write-policy" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i>只读项目：仅项目创建者或管理员可新建目录、上传文件。</p><p v-if="projectError && !projectEditorOpen" class="ckb-service-error" role="alert">{{ projectError }} <button @click="loadProjectDirectories">重试加载项目</button></p>
-          <div v-if="fileClipboard" class="ckb-file-clipboard" role="status"><span>{{fileClipboard.action==='cut'?'待移动':fileClipboard.completed?'已复制，可继续粘贴':'待复制'}}：<strong>{{fileClipboard.title}}</strong></span><small>进入目标目录后粘贴 · {{fileClipboard.action==='cut'?'Ctrl+X':'Ctrl+C'}} / Ctrl+V</small><button :disabled="clipboardBusy" aria-label="取消待粘贴文件" @click="clearFileClipboard">取消</button></div>
-          <div v-if="mode === 'cases'" class="ckb-case-intro"><div class="ckb-note-tools"><button class="ckb-button ckb-button-outline" :disabled="noteCreating || !!openingDirectoryId || !canAsk || (activeProject && !activeProject.can_manage)" @click="createRichNote"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>{{noteCreating?'正在创建…':'新建图文笔记'}}</button><button class="ckb-button ckb-button-outline" :disabled="!canAsk" title="记录到自己的经验空间" @click="openQuickCapture"><i class="fa-solid fa-pen-nib" aria-hidden="true"></i>随手记录</button></div></div><p v-if="mode==='cases' && noteError" class="ckb-service-error" role="alert">{{noteError}}<button @click="loadNotes">重试</button></p>
-          <div v-if="libraryIntent === 'compare'" class="ckb-compare-intent" role="status"><div><strong>先选择资料，再比较结论</strong><span>勾选至少 2 份可检索资料，下一步进入问答确认比较问题。</span></div><button @click="libraryIntent = ''">退出比较</button></div>
 
-          <section v-if="statusFilter === 'failed' &amp;&amp; !activeProjectId &amp;&amp; retryTrackedDocuments.length" class="ckb-retry-receipts" aria-label="最近重试的资料"><header><button type="button" class="ckb-retry-toggle" :aria-expanded="retryReceiptsExpanded" aria-controls="ckb-retry-receipt-details" @click="setRetryReceiptsExpanded(!retryReceiptsExpanded)"><strong>最近重试</strong><span class="ckb-retry-summary">{{retryReceiptSummary}}</span><small class="ckb-retry-latest" :title="retryTrackedDocuments[0].title">最新：{{retryTrackedDocuments[0].title}}</small><span class="ckb-retry-toggle-label">{{retryReceiptsExpanded?'收起':'展开'}}<i class="fa-solid" :class="retryReceiptsExpanded?'fa-chevron-up':'fa-chevron-down'" aria-hidden="true"></i></span></button></header><div v-show="retryReceiptsExpanded" id="ckb-retry-receipt-details"><p class="ckb-retry-explanation">重试沿用原位置。处理完成后会退出失败列表，结果仍可在这里查看。</p><article v-for="doc in retryTrackedDocuments" :key="doc.id" :data-retry-document-id="doc.id"><div><strong>{{doc.title}}</strong><small>{{documentLocationLabel(doc)}}</small><span :class="'ckb-retry-result-'+doc.state">{{retryResultLabel(doc)}}</span></div><nav :aria-label="'重试结果操作：'+doc.title"><button v-if="canOpenDocumentDirectory(doc)" @click="openDocumentDirectory(doc)">打开所在目录</button><span v-else :title="documentDirectoryReason(doc)">仅文件阅读权，未开放项目目录</span><button @click="openDocument(doc)">查看文件</button><button v-if="doc.state==='failed'" @click="showFailureDetails(doc)">失败详情</button></nav></article></div></section>
-          <section v-if="!activeProjectId &amp;&amp; !(mode==='cases' &amp;&amp; (mineOnly || statusFilter==='failed'))" class="ckb-catalog-controls" aria-label="搜索与筛选">
-            <div class="ckb-catalog-toolbar"><output v-if="departmentPage &amp;&amp; fixedDepartmentContext" aria-label="当前所属部门／栏目">{{ departmentName }}</output><select v-else-if="mode!=='cases'" :value="departmentFilter" :disabled="busy" @change="setDepartmentFilter($event.target.value)" aria-label="筛选所属部门／栏目"><option value="">全部部门／栏目</option><option v-for="item in departmentOptions" :key="item.id" :value="item.id">{{item.label}}</option><option value="unassigned">待归类</option></select><select v-model="industryFilter" aria-label="筛选行业"><option value="">全部行业</option><option v-for="item in industryOptions" :key="item">{{ item }}</option></select><select v-model="reviewFilter" aria-label="筛选复核状态"><option value="">全部复核状态</option><option>待复核</option><option>已复核</option><option>参考资料</option></select><button type="button" class="ckb-more-filters" :aria-expanded="advancedFiltersOpen" aria-controls="ckb-catalog-advanced" @click="advancedFiltersOpen = !advancedFiltersOpen">更多筛选<span v-if="advancedFilterCount" class="ckb-filter-count">{{ advancedFilterCount }}</span><i class="fa-solid" :class="advancedFiltersOpen ? 'fa-chevron-up' : 'fa-chevron-down'" aria-hidden="true"></i></button><button type="button" class="ckb-clear-filters" aria-label="清空筛选" title="清空筛选" @click="resetFilters">清空</button><button v-if="showingProjects" type="button" class="ckb-catalog-files" @click="showAllFiles">{{departmentPage?'本部门全部文件':'全部文件'}}<i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></div>
-            <div v-show="advancedFiltersOpen" id="ckb-catalog-advanced" class="ckb-catalog-advanced"><div class="ckb-catalog-date"><span>时间范围</span><div class="ckb-date-filter"><select v-model="dateField" aria-label="时间类型"><option value="created_at">上传时间</option><option value="modified_at">更新时间</option></select><input type="date" v-model="dateFrom" aria-label="开始日期" :max="dateTo || undefined"><span>至</span><input type="date" v-model="dateTo" aria-label="结束日期" :min="dateFrom || undefined"></div></div></div>
+        <div class="ckb-simple-overview">
+          <section class="ckb-simple-recent ckb-home-card" aria-label="最近资料" :aria-busy="loading">
+            <header class="ckb-home-card-head">
+              <div class="ckb-home-activity-tabs" role="group" aria-label="最近资料切换">
+                <button type="button" :aria-pressed="homeActivityTab === 'updated'" @click="homeActivityTab = 'updated'">最近更新</button>
+                <button type="button" :aria-pressed="homeActivityTab === 'viewed'" @click="homeActivityTab = 'viewed'">最近浏览</button>
+              </div>
+              <button type="button" class="ckb-simple-link" @click="openHomeLibrary">查看全部 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+            </header>
+            <ul v-if="homeActivityDocuments.length" class="ckb-home-file-list">
+              <li v-for="doc in homeActivityDocuments" :key="doc.id" class="ckb-home-file-row">
+                <button type="button" class="ckb-home-file-btn" :title="displayDocumentTitle(doc)" @click="openDocument(doc)">
+                  <span class="ckb-file-badge" :style="{ backgroundColor: fileBadgeInfo(doc).bg }" aria-hidden="true">{{ fileBadgeInfo(doc).label }}</span>
+                  <div class="ckb-home-file-main">
+                    <strong class="ckb-home-file-title">{{ displayDocumentTitle(doc) }}</strong>
+                    <span class="ckb-home-file-proj">{{ doc.project || '独立文件' }}</span>
+                  </div>
+                  <div class="ckb-home-file-meta">
+                    <span class="ckb-simple-uploader">{{ uploaderName(doc) }}</span>
+                    <time class="ckb-tabular">{{ doc.date }}</time>
+                  </div>
+                </button>
+              </li>
+            </ul>
+            <div v-else class="ckb-simple-empty">
+              <strong>{{ loading ? '正在加载资料…' : homeActivityTab === 'viewed' ? '暂无最近浏览记录' : '暂无可访问资料' }}</strong>
+              <button type="button" class="ckb-home-act" @click="openHomeLibrary">打开资料库</button>
+            </div>
           </section>
 
-          <div class="ckb-selection-bar" :class="{'has-selection':selectionCount}"><span v-if="!selectionCount" class="ckb-selection-hint"><i class="fa-regular fa-square-check" aria-hidden="true"></i>勾选项目或文件，限定问答范围</span><span v-if="selectionCount" class="ckb-scope-counter"><i aria-hidden="true" class="fa-solid fa-crosshairs"></i>{{ selectionCount ? '已选 '+selectionSummary+((selectedProjectIds.length||selectedFolderIds.length)?'（含下级目录）':'') : '' }}</span><div><select v-model="sortOrder" aria-label="资料排序"><option value="updated">最近更新</option><option value="title">名称排序</option></select><button v-if="selectionCount" :disabled="busy || selectionBusy" @click="clearSelection">取消选择</button><button class="ckb-button ckb-button-primary" :disabled="!canAsk || busy || selectionBusy || (libraryIntent === 'compare' && selectedIds.length < 2)" @click="askLibrary">{{ selectionBusy?'正在准备资料…':selectionCount?'向所选范围提问':activeProject?'向当前目录提问':mode==='cases'&&mineOnly?'向我的笔记提问':(mode==='cases'?'检索全部经验':departmentPage?'检索本部门资料':'检索全部资料') }} <i aria-hidden="true" class="fa-solid fa-arrow-right"></i></button></div></div>
-          <div v-if="showingProjects" ref="documentTable" class="ckb-directory-grid ckb-table-scroll ckb-directory-stage" aria-label="项目目录" role="list">
-            <div v-if="pagedProjectDirectories.length" class="ckb-project-list-head" aria-hidden="true"><span>项目名称</span><span>类别</span><span>时间</span><span>操作</span></div>
-            <el-popover v-for="project in pagedProjectDirectories" :key="project.id" placement="right-start" strategy="fixed" transition="none" :reference-el="projectPreview.reference || undefined" :fallback-placements="['left-start','right-end','left-end','bottom-start','top-start']" :width="400" :visible="projectPreview.id === project.id" :trigger="[]" :show-after="0" :hide-after="0" :persistent="false" :show-arrow="false" :offset="14" :enterable="true" popper-class="ckb-project-detail-popover">
-              <template #reference><article class="ckb-project-directory ckb-project-card-small ckb-project-row" @dblclick="openFromDoubleClick(project,$event)" role="listitem" :class="{ opening: openingDirectoryId === project.id }" :data-project-preview-row="project.id" tabindex="0" :aria-label="'项目详情：' + project.name" @pointerenter="queueProjectPreview(project, $event)" @pointermove="queueProjectPreview(project, $event)" @pointerleave="leaveProjectPreview(project, $event)" @focusin="focusProjectPreview(project, $event)" @focusout="leaveProjectPreview(project, $event)">
-                <input class="ckb-directory-check" type="checkbox" :aria-label="'选择项目：'+project.name" title="包含全部下级目录中可访问且已完成索引的资料" :checked="selectedProjectIds.includes(project.id)" :disabled="busy||selectionBusy" @click.stop @dblclick.stop @change="toggleDirectorySelection('project',project.id)"><button type="button" class="ckb-project-door" :aria-label="'进入项目：' + project.name" @click.stop="dismissProjectPreview(); openDirectory(project)" @keydown.enter.stop @keydown.space.stop><h3 :title="project.name"><svg class="ckb-project-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 8.5V6.2c0-.9.7-1.7 1.7-1.7h4.1l2.1 2.1h7.4c.9 0 1.7.7 1.7 1.7v.2"/><path d="M4.2 8.5h15.6c1.1 0 1.9 1 1.6 2l-1.4 7.3c-.2.9-.9 1.5-1.8 1.5H5.8c-.9 0-1.6-.6-1.8-1.5l-1.4-7.3c-.3-1 .5-2 1.6-2Z"/></svg><span>{{ project.name }}</span></h3><div class="ckb-project-card-meta"><span>{{ project.category || '未分类' }}<template v-if="project.department &amp;&amp; !caseCategories.includes(project.category)"> · {{departmentLabel(project.department)}}</template></span><time :datetime="project.updated_at || project.modified_at || project.created_at" :title="project.updated_at || project.modified_at ? '更新时间' : '创建时间'">{{ projectCardDate(project.updated_at || project.modified_at || project.created_at) }}</time></div></button>
-                <div class="ckb-project-card-actions"><button type="button" class="ckb-project-info" :data-project-preview-trigger="project.id" :aria-label="'查看详情：' + project.name" :aria-expanded="projectPreview.id === project.id" :aria-controls="'ckb-project-preview-' + project.id" @click.stop="toggleProjectPreview(project, $event)" @keydown.enter.stop @keydown.space.stop><i class="fa-solid fa-circle-info" aria-hidden="true"></i></button><button v-if="project.can_manage" type="button" class="ckb-project-edit" :aria-label="'编辑项目：' + project.name" @click.stop="dismissProjectPreview(); startProjectEditor(project)" @keydown.enter.stop @keydown.space.stop><span>设置</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button><span v-else class="ckb-read-only" title="你拥有阅读权限；仅创建者或管理员可修改和删除">只读</span></div>
-              </article></template>
-              <section :id="'ckb-project-preview-' + project.id" class="ckb-project-preview" :aria-label="'项目详情：' + project.name" @pointerenter="holdProjectPreview" @pointerleave="leaveProjectPreview(project, $event)" @focusin="holdProjectPreview" @focusout="leaveProjectPreview(project, $event)">
-                <header class="ckb-project-preview-header"><span class="ckb-preview-folder" aria-hidden="true"><svg class="ckb-preview-folder-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 8.5V6.2c0-.9.7-1.7 1.7-1.7h4.1l2.1 2.1h7.4c.9 0 1.7.7 1.7 1.7v.2"/><path d="M4.2 8.5h15.6c1.1 0 1.9 1 1.6 2l-1.4 7.3c-.2.9-.9 1.5-1.8 1.5H5.8c-.9 0-1.6-.6-1.8-1.5l-1.4-7.3c-.3-1 .5-2 1.6-2Z"/></svg></span><div><strong>{{ project.name }}</strong><div class="ckb-project-preview-labels"><span>{{ project.category || '未分类' }}<template v-if="project.department &amp;&amp; !caseCategories.includes(project.category)"> · {{departmentLabel(project.department)}}</template></span><span v-if="project.confidentiality">{{ {internal:'内部',secret:'机密'}[project.confidentiality] || '机密' || project.confidentiality }}</span></div></div><button type="button" class="ckb-project-preview-close" aria-label="关闭项目简介" @click="dismissProjectPreview(true)"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></header>
-                <div class="ckb-project-preview-content"><p class="ckb-project-preview-description" :class="{'is-empty':!project.description}">{{ project.description || '暂无项目简介' }}</p><div class="ckb-project-preview-stats"><div><strong>{{ project.folder_count ?? '—' }}</strong><span>目录</span></div><div><strong>{{ project.document_count ?? '—' }}</strong><span>资料</span></div></div><dl><div v-if="project.industry"><dt>行业</dt><dd>{{ project.industry }}</dd></div><div v-if="project.owner"><dt>创建人</dt><dd>{{ project.owner }}</dd></div><div><dt>{{ project.updated_at || project.modified_at ? '更新于' : '创建于' }}</dt><dd>{{ projectCardDate(project.updated_at || project.modified_at || project.created_at, true) }}</dd></div></dl><div v-if="project.tags?.length" class="ckb-project-preview-tags"><span v-for="tag in project.tags" :key="tag">{{ tag }}</span></div></div>
-                <p v-if="!project.can_manage" class="ckb-project-preview-access">你拥有阅读权限；仅项目创建者或管理员可修改和删除。</p>
-                <footer class="ckb-project-preview-footer"><button type="button" @click="dismissProjectPreview(); openDirectory(project)">打开项目<i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></footer>
-              </section>
-            </el-popover>
-            <knowledge-paste-progress v-for="item in visiblePasteTasks" :key="item.id" :item="item" :busy="clipboardBusy" @retry="retryPasteTask" @dismiss="dismissPasteTask"/><knowledge-upload-progress-row v-for="item in visibleUploadTasks" :key="item.client_id" :item="item" @open="uploadOpen=true"/>
-            <article v-for="doc in pagedDocuments" :key="doc.id" :data-document-id="doc.id" :aria-busy="operationPending('delete:'+doc.id)" tabindex="0" @contextmenu="openFileContext(doc,$event)" @keydown="fileRowKey(doc,$event)" :class="{'ckb-file-cut':fileClipboard?.action==='cut' &amp;&amp; fileClipboard.id===doc.id}" class="ckb-root-file-row" role="listitem" @dblclick="openFileFromDoubleClick(doc,$event)"><input class="ckb-directory-check" type="checkbox" :aria-label="'选择资料：'+doc.title" :checked="selectedIds.includes(doc.id)" :disabled="busy||selectionBusy||!doc.can_read||doc.state!=='ready'" @click.stop @dblclick.stop @change="toggleSelection(doc)"><button class="ckb-root-file-door" @click="openDocument(doc)"><i :class="['ckb-file-type-icon', 'filetype-' + fileTypeKind(doc), fileTypeIcon(doc)]" aria-hidden="true"></i><span><strong>{{ displayDocumentTitle(doc) }}</strong><small>{{ doc.format }} · {{ sizeLabel(doc.size || 0) }} · V{{ doc.version }} · {{ doc.confidentiality_label || '内部' }}</small></span></button><span class="ckb-root-file-state" :title="doc.status_message"><small v-if="pasteDocumentStatus(doc)" class="ckb-paste-document-status"><i v-if="doc.state!=='failed'" class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>{{pasteDocumentStatus(doc)}}</small><span :class="['ckb-state','ckb-state-'+(doc.can_read?doc.state:'locked')]">{{ knowledgeState(doc) }}</span></span><time>{{ doc.date }}</time><div class="ckb-root-file-actions"><knowledge-failure-actions :delete-busy="operationPending('delete:'+doc.id)" :doc="doc" :retry-busy="operationPending('retry:'+doc.id)" @retry="retryDocument" @reupload="startReupload" @remove="deleteDocument" @edit-note="editRichNote" @details="showFailureDetails"/><button v-if="doc.can_read" class="ckb-read-action" @click.stop="openDocument(doc)">{{ doc.media_kind ? '播放' : '阅读' }}</button><knowledge-file-menu :delete-busy="operationPending('delete:'+doc.id)" :can-copy="canClipboardDocument(doc)" @copy="putFileClipboard($event,'copy')" @cut="putFileClipboard($event,'cut')" @history="showFileVersions" :doc="doc" :can-move="canMoveDocument(doc)" @move="startMove" @manage="editDocument" @remove="deleteDocument" :h5-enabled="service.h5_enabled" @h5="$emit('generate-h5',$event)"/><button v-if="!doc.can_read" @click="requestAccess(doc)">{{ doc.request_status === 'pending' ? '审批中' : '申请权限' }}</button></div></article>
-            <div v-if="!visibleProjectDirectories.length && !filteredDocuments.length && !visibleUploadTasks.length" class="ckb-space-empty ckb-project-empty-small"><h3>{{ loading ? '正在加载项目…' : directorySearchActive ? '没有匹配的项目' : '暂无项目' }}</h3><div class="ckb-space-empty-actions"><button v-if="directorySearchActive" class="ckb-button ckb-button-outline" @click="resetFilters">清除筛选</button><button class="ckb-button ckb-button-primary" :disabled="!canAsk || loading" @click="startProjectEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i>创建项目</button></div></div><p v-if="projectError" class="ckb-service-error" role="alert">{{ projectError }}<button @click="loadProjectDirectories">重新加载</button></p>
+          <section class="ckb-home-projects ckb-home-card" aria-label="项目快捷入口">
+            <header class="ckb-home-card-head">
+              <div class="ckb-home-card-title-wrap">
+                <h3>项目快捷入口</h3>
+                <small class="ckb-home-shortcut-hint">星标置顶 › 最近打开 › 活跃项目</small>
+              </div>
+              <button type="button" class="ckb-simple-link" @click="browseLibrary">全部项目 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+            </header>
+            <div v-if="projectLoading && !homeShortcutProjects.length" class="ckb-simple-empty" role="status"><strong>正在加载项目…</strong></div>
+            <div v-else-if="!homeShortcutProjects.length" class="ckb-simple-empty"><strong>暂无可访问项目</strong></div>
+            <div v-else class="ckb-home-project-list">
+              <div v-for="project in homeShortcutProjects" :key="project.id" class="ckb-home-project-row">
+                <button type="button" class="ckb-home-project-link" @click="openDirectory(project)">
+                  <svg class="ckb-folder-yellow-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#F5B82E" d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.3c.7 0 1.35.34 1.75.9L12.2 6.5H19A2.5 2.5 0 0 1 21.5 9v9.5A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V6.5Z"/><path fill="#FBC94A" d="M2.5 9.2h19v9.3A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V9.2Z"/></svg>
+                  <span class="ckb-home-project-name" :title="project.name">{{ project.name }}</span>
+                  <em v-if="project._pinned" class="ckb-shortcut-tag is-pinned">置顶</em>
+                  <em v-else-if="project._recent" class="ckb-shortcut-tag is-recent">最近</em>
+                  <small class="ckb-home-project-count ckb-tabular">{{ project.document_count }} 份</small>
+                </button>
+                <button type="button" class="ckb-pin-btn" :class="{'is-pinned': project._pinned}" :aria-label="(project._pinned ? '取消置顶：' : '置顶项目：') + project.name" :title="project._pinned ? '取消置顶' : '置顶到快捷入口'" @click.stop="togglePinProject(project)"><i :class="project._pinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i></button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+      <section v-if="mode === 'library' || mode === 'cases'" :key="mode" class="ckb-library-layout ckb-library-compact ckb-view-panel" :class="{ 'ckb-cases-layout': mode === 'cases', 'has-detail-drawer': !!detailDrawerLiveDoc }" :role="departmentPage ? 'region' : 'tabpanel'" :aria-label="departmentPage ? departmentName + '资料' : undefined" :aria-labelledby="departmentPage ? undefined : mode === 'cases' ? 'ckb-cases-tab' : 'ckb-library-tab'">
+        <div class="ckb-library-content" tabindex="0" @contextmenu="directoryFileContext($event)" @keydown="directoryFileKey" @dragenter.prevent="onWorkspaceDragEnter($event)" @dragover.prevent="onWorkspaceDragOver($event)" @dragleave.prevent="onWorkspaceDragLeave" @drop.prevent="onWorkspaceDrop($event)">
+          <div v-if="workspaceDragDepth > 0" class="ckb-drop-overlay" aria-live="polite">
+            <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+            <strong>松开鼠标，直接上传到「{{ activeProject ? activeProject.name : (departmentName || '根目录') }}」</strong>
+            <span>{{ activeProject ? '自动继承当前项目的所属部门、目录位置与访问权限' : '松手后将打开上传确认窗口' }}</span>
           </div>
-          <div v-else ref="documentTable" class="ckb-table-scroll" tabindex="0" aria-label="资料列表，可滚动"><div v-if="visibleFolders.length" class="ckb-folder-rail"><article v-for="folder in visibleFolders" :key="folder.id" class="ckb-subfolder-card" @dblclick="openFromDoubleClick(activeProject, $event, folder.id)" :class="{ opening: openingDirectoryId === folder.id }"><input class="ckb-directory-check" type="checkbox" :aria-label="'选择目录：'+folder.name" title="包含下级目录中可访问且已完成索引的资料" :checked="selectedFolderIds.includes(folder.id)" :disabled="busy||selectionBusy" @click.stop @dblclick.stop @change="toggleDirectorySelection('folder',folder.id)"><button @click.stop="openDirectory(activeProject, folder.id)"><knowledge-folder-artwork/><strong>{{ folder.name }}</strong><small>{{ projectFolders.filter(item => item.parent_id === folder.id).length }} 个子目录 · {{ documents.filter(doc => doc.folder_id === folder.id).length }} 份资料</small><i class="fa-solid fa-angle-right" aria-hidden="true"></i></button><button v-if="activeProject.can_manage" class="ckb-folder-edit" :aria-label="'编辑目录：' + folder.name" @click="startFolderEditor(folder)"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button></article></div><div v-if="catalogueLoading" class="ckb-catalogue-loading" :class="{'is-refreshing':libraryRows.length || visibleUploadTasks.length || visiblePasteTasks.length}" role="status" aria-live="polite"><span class="ckb-loading-spinner" aria-hidden="true"></span><span>{{ libraryRows.length || visibleUploadTasks.length || visiblePasteTasks.length ? '正在更新资料，已加载的内容仍可查看…' : (notesLoading && !loading ? '正在加载笔记，请稍候…' : '正在加载当前目录的资料，请稍候…') }}</span></div><table v-if="catalogueLoading || visiblePasteTasks.length || visibleUploadTasks.length || libraryRows.length || !visibleFolders.length" class="ckb-document-table" :aria-busy="catalogueLoading"><thead><tr><th class="ckb-check-column"></th><th>资料名称</th><th>项目 / 行业</th><th>复核与索引</th><th>更新 / 版本</th><th>操作</th></tr></thead><tbody>
-            <tr v-if="catalogueLoading && !libraryRows.length && !visibleUploadTasks.length && !visiblePasteTasks.length" class="ckb-catalogue-loading-row"><td colspan="6"><div v-if="!libraryRows.length && !visibleUploadTasks.length && !visiblePasteTasks.length" class="ckb-catalogue-skeleton" aria-hidden="true"><span></span><span></span><span></span></div></td></tr>
-            <tr v-for="item in visiblePasteTasks" :key="item.id"><td colspan="6"><knowledge-paste-progress :item="item" :busy="clipboardBusy" @retry="retryPasteTask" @dismiss="dismissPasteTask"/></td></tr><tr v-for="item in visibleUploadTasks" :key="item.client_id" class="ckb-upload-pending-table-row"><td colspan="6"><knowledge-upload-progress-row :item="item" @open="uploadOpen=true"/></td></tr>
-            <template v-for="row in pagedLibraryRows" :key="row.kind+':'+row.id">
-            <tr v-if="row.kind==='note'" :class="{selected:row.document && selectedIds.includes(row.document.id)}">
-              <td><input type="checkbox" :aria-label="'选择笔记：'+row.title" :checked="!!row.document && selectedIds.includes(row.document.id)" :disabled="busy || selectionBusy || !row.document || row.document.state!=='ready'" :title="row.document?.state==='ready'?'将已发布版本加入提问范围':'发布并完成索引后可加入提问范围'" @change="toggleSelection(row.document)"></td>
-              <td class="ckb-name-cell"><button @click="editRichNote(row.id)"><i class="fa-solid fa-file-pen ckb-file-type-icon" aria-hidden="true"></i><strong>{{row.title}}</strong></button><div>图文笔记 <span v-if="!row.note.published_revision" title="草稿仅项目创建者与管理员可见">· 私有草稿</span><span v-else-if="row.note.has_unpublished_changes">· 有未发布修改</span></div></td>
-              <td>{{row.project?.name || '未归档项目'}}<small>{{row.project?.industry || '未标记行业'}}</small></td>
-              <td><span class="ckb-state" :class="'ckb-state-'+(row.note.index_state==='failed'?'failed':row.note.indexed_revision?'ready':'queued')">{{row.note.index_state==='failed'?'处理失败':!row.note.published_revision?'草稿':row.note.indexed_revision?'已发布':'发布处理中'}}</span><small v-if="row.note.index_state==='failed'" class="ckb-failure-reason">{{row.note.index_message || '发布处理失败，可编辑并重试发布，或删除笔记。'}}</small><small>{{row.document?.review || '尚未发布'}}</small></td>
-              <td>{{new Date(row.modified_at).toLocaleDateString('zh-CN')}}<small>R{{row.note.revision}} · {{row.note.created_by}}</small></td>
-              <td class="ckb-table-actions"><button @click="editRichNote(row.id)" :aria-label="'编辑笔记：'+row.title">{{row.note.index_state==='failed'?'编辑并重试发布':'编辑'}}</button><template v-if="row.document"><button :aria-label="(favorites.includes(row.document.id)?'取消收藏笔记：':'收藏笔记：')+row.title" @click="toggleFavorite(row.document.id)">{{favorites.includes(row.document.id)?'已收藏':'收藏'}}</button><button @click="openDocument(row.document)">阅读已发布版本</button></template><button class="ckb-delete-button" :disabled="noteDeleting" :aria-label="'删除笔记：'+row.title" @click="deleteRichNote(row.id)">删除</button></td>
-            </tr><template v-else>
-            <tr v-for="doc in [row.document]" :key="doc.id" :data-document-id="doc.id" :aria-busy="operationPending('delete:'+doc.id)" tabindex="0" @contextmenu="openFileContext(doc,$event)" @keydown="fileRowKey(doc,$event)" @dblclick="openFileFromDoubleClick(doc,$event)" :class="{ selected: selectedIds.includes(doc.id), locked: !doc.can_read, 'ckb-file-cut':fileClipboard?.action==='cut' &amp;&amp; fileClipboard.id===doc.id }">
-              <td><input type="checkbox" :checked="selectedIds.includes(doc.id)" :disabled="busy || !doc.can_read || doc.state !== 'ready'" :aria-label="'选择资料：' + doc.title" @change="toggleSelection(doc)"></td>
-              <td class="ckb-name-cell"><button @click="openDocument(doc)"><i :class="['ckb-file-type-icon', 'filetype-' + fileTypeKind(doc), fileTypeIcon(doc)]" aria-hidden="true"></i><i v-if="!doc.can_read" class="fa-solid fa-lock ckb-file-lock" aria-label="无访问权限"></i><strong>{{ displayDocumentTitle(doc) }}</strong></button><div>{{mode==='cases'?'文件 · ':''}}{{ doc.format }} · {{ sizeLabel(doc.size || 0) }} <span> · {{ doc.category }} · <b :class="['ckb-confidentiality', 'level-' + doc.confidentiality]">{{ doc.confidentiality_label || '内部' }}</b></span></div><div v-if="doc.tags?.length || (doc.can_read &amp;&amp; itemDepartment(doc) &amp;&amp; !caseCategories.includes(doc.category))" class="ckb-doc-tags"><span v-if="doc.can_read &amp;&amp; itemDepartment(doc) &amp;&amp; !caseCategories.includes(doc.category)" class="ckb-static-tag">{{departmentLabel(itemDepartment(doc))}}</span><template v-for="tag in doc.tags" :key="tag"><span v-if="activeProjectId" class="ckb-static-tag"># {{ tag }}</span><button v-else @click="tagFilter = tag"># {{ tag }}</button></template></div></td>
-              <td><button v-if="canOpenDocumentDirectory(doc)" class="ckb-location-link" :title="documentLocationLabel(doc)" :aria-label="'打开所在目录：'+doc.title" @click.stop="openDocumentDirectory(doc)">{{documentLocationLabel(doc)}}</button><template v-else><span :title="documentDirectoryReason(doc)">{{documentLocationLabel(doc)}}</span><small>{{documentDirectoryReason(doc)}}</small></template><small>{{ doc.industry || '未标记行业' }}</small></td>
-              <td><small v-if="pasteDocumentStatus(doc)" class="ckb-paste-document-status" role="status"><i v-if="doc.state!=='failed'" class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>{{pasteDocumentStatus(doc)}}</small><span :class="['ckb-state', 'ckb-state-' + (doc.can_read ? doc.state : 'locked')]" :title="doc.status_message">{{ knowledgeState(doc) }}</span><small v-if="doc.state==='failed' && doc.can_read" class="ckb-failure-reason">{{doc.status_message || '未返回具体原因，请查看失败详情。'}}</small><small :class="{ 'ckb-review-pending': doc.review === '待复核' }">{{ doc.review }}</small></td>
-              <td><span>{{ doc.date }}</span><small>V{{ doc.version }} · {{ doc.owner || '云端导入' }}</small></td>
-              <td class="ckb-table-actions"><template v-if="doc.can_read"><button class="ckb-favorite-action" :class="{'is-saved':favorites.includes(doc.id)}" :aria-label="favorites.includes(doc.id) ? '取消收藏' : '收藏资料'" :aria-pressed="favorites.includes(doc.id)" :title="favorites.includes(doc.id) ? '取消收藏' : '收藏资料'" @click="toggleFavorite(doc.id)"><i aria-hidden="true" :class="favorites.includes(doc.id) ? 'fa-solid fa-bookmark' : 'fa-regular fa-bookmark'"></i></button><button class="ckb-read-action" @click="openDocument(doc)">{{ doc.media_kind ? '播放' : '阅读' }}</button></template><button v-else-if="doc.request_status === 'pending'" disabled>审批中</button><button v-else class="ckb-access-request" :disabled="operationPending('access:' + doc.id)" @click="requestAccess(doc)">{{ doc.request_status === 'rejected' ? '重新申请' : '申请权限' }}</button><knowledge-failure-actions :delete-busy="operationPending('delete:'+doc.id)" :doc="doc" :retry-busy="operationPending('retry:'+doc.id)" @retry="retryDocument" @reupload="startReupload" @remove="deleteDocument" @edit-note="editRichNote" @details="showFailureDetails"/><knowledge-file-menu :delete-busy="operationPending('delete:'+doc.id)" :can-copy="canClipboardDocument(doc)" @copy="putFileClipboard($event,'copy')" @cut="putFileClipboard($event,'cut')" @history="showFileVersions" :doc="doc" :can-move="canMoveDocument(doc)" @move="startMove" @manage="editDocument" @remove="deleteDocument" :h5-enabled="service.h5_enabled" @h5="$emit('generate-h5',$event)"/></td>
-            </tr>
-            </template></template>
-            <tr v-if="!catalogueLoading && !(mode==='cases' && noteError) && !serviceError && !libraryRows.length && !visibleUploadTasks.length && !visiblePasteTasks.length"><td colspan="6" class="ckb-table-empty">{{ libraryEmptyMessage }}</td></tr>
-          </tbody></table></div>
-          <nav v-if="libraryRows.length &amp;&amp; searchMode !== 'content'" class="ckb-pagination" aria-label="资料分页"><span class="ckb-page-range">共 {{ libraryPageRange.total }} 条 · 第 {{ libraryPageRange.start }}–{{ libraryPageRange.end }} 条</span><div><select v-model.number="libraryPageSize" aria-label="每页资料数量"><option :value="10">10 条 / 页</option><option :value="20">20 条 / 页</option><option :value="50">50 条 / 页</option></select><button aria-label="上一页资料" :disabled="currentLibraryPage <= 1" @click="changeLibraryPage(currentLibraryPage - 1)"><i aria-hidden="true" class="fa-solid fa-angle-left"></i></button><button v-for="page in libraryPageNumbers" :key="page" :aria-label="'第 ' + page + ' 页资料'" :aria-current="page === currentLibraryPage ? 'page' : undefined" :class="{ active: page === currentLibraryPage }" @click="changeLibraryPage(page)">{{ page }}</button><button aria-label="下一页资料" :disabled="currentLibraryPage >= libraryPageCount" @click="changeLibraryPage(currentLibraryPage + 1)"><i aria-hidden="true" class="fa-solid fa-angle-right"></i></button><span class="ckb-page-total">{{ currentLibraryPage }} / {{ libraryPageCount }} 页</span></div></nav>
+          <header class="ckb-command-bar" aria-label="资料库操作栏">
+            <div class="ckb-command-left">
+              <button v-if="!showingProjects" type="button" class="ckb-cmd-ghost-icon" aria-label="返回上一级" title="返回上一级" @click="goUpDirectory"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+              <nav class="ckb-cmd-breadcrumb" aria-label="当前位置">
+                <template v-if="showingProjects">
+                  <h2 class="ckb-cmd-title">{{ (personFilter === '__mine__' || mineOnly) ? (mode === 'cases' ? '与我相关的经验与笔记' : '与我相关') : mode === 'cases' ? '经验沉淀' : departmentName || '全部资料库' }}</h2>
+                  <span class="ckb-cmd-meta">{{ catalogueInitialLoading ? '正在加载…' : visibleProjectDirectories.length + ' 个项目 · ' + filteredDocuments.length + ' 份独立文件' }}</span>
+                </template>
+                <template v-else>
+                  <button type="button" class="ckb-crumb-btn" @click="showProjectRoot">{{ mode === 'cases' ? '经验沉淀' : departmentPage ? departmentName : '全部项目' }}</button>
+                  <template v-if="activeProject">
+                    <span class="ckb-crumb-sep" aria-hidden="true">/</span>
+                    <button v-if="activeFolderId" type="button" class="ckb-crumb-btn" @click="openDirectory(activeProject)">{{ activeProject.name }}</button>
+                    <strong v-else class="ckb-crumb-current" :title="activeProject.name">{{ activeProject.name }}</strong>
+                    <template v-for="(folder, index) in directoryBreadcrumbs" :key="folder.id">
+                      <span class="ckb-crumb-sep" aria-hidden="true">/</span>
+                      <button v-if="index < directoryBreadcrumbs.length - 1" type="button" class="ckb-crumb-btn" @click="openDirectory(activeProject, folder.id)">{{ folder.name }}</button>
+                      <strong v-else class="ckb-crumb-current" :title="folder.name">{{ folder.name }}</strong>
+                    </template>
+                  </template>
+                  <template v-else>
+                    <span class="ckb-crumb-sep" aria-hidden="true">/</span>
+                    <strong class="ckb-crumb-current">{{ mode === 'cases' && (mineOnly || personFilter === '__mine__') ? '我的笔记' : favoritesOnly ? '我的收藏' : statusFilter === 'failed' ? '处理失败' : mode === 'cases' ? '经验资料' : departmentPage ? '本部门全部文件' : '全部文件' }}</strong>
+                  </template>
+                  <span class="ckb-cmd-meta">{{ currentDirectoryMetaLabel }}</span>
+                </template>
+              </nav>
+            </div>
+            <div class="ckb-command-right">
+              <button v-if="fileClipboard" type="button" class="ckb-cmd-btn" :disabled="!canPasteFiles" @click="pasteFile"><i class="fa-regular fa-paste" aria-hidden="true"></i>{{ clipboardBusy ? '粘贴中…' : '粘贴' }}</button>
+              <label class="ckb-cmd-search"><i aria-hidden="true" class="fa-solid fa-magnifying-glass"></i><input ref="kbSearchInput" v-model="query" aria-label="搜索知识库资料" :placeholder="activeProject ? '搜索当前目录及下级文件…' : departmentPage ? '搜索本部门的项目或文件…' : '搜索项目、文件或关键词…'" @keydown.enter="searchMode === 'content' &amp;&amp; searchContent()"><button v-if="query" type="button" class="ckb-cmd-clear-q" aria-label="清空搜索" @click="query = ''">×</button></label>
+              <button type="button" class="ckb-cmd-btn" :class="{ 'is-active': filterDrawerOpen || activeFilterCount > 0 }" :aria-expanded="filterDrawerOpen" @click="filterDrawerOpen = !filterDrawerOpen"><span>筛选</span><em v-if="activeFilterCount" class="ckb-filter-pill">{{ activeFilterCount }}</em><i class="fa-solid fa-caret-down" aria-hidden="true"></i></button>
+              <button type="button" class="ckb-cmd-btn" :disabled="!canAsk || (activeProject && !activeProject.can_manage)" @click="startUpload"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i><span>上传资料</span></button>
+              <button v-if="activeProject" type="button" class="ckb-cmd-btn is-primary" :disabled="!activeProject.can_manage || !canAsk" :title="activeProject.can_manage ? '在当前目录下新建目录' : '仅项目创建者或管理员可新建目录'" @click="startFolderEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>新建目录</span></button>
+              <button v-else type="button" class="ckb-cmd-btn is-primary" :disabled="!canAsk" @click="startProjectEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>新建项目</span></button>
+              <span class="ckb-cmd-divider" aria-hidden="true"></span>
+              <button type="button" class="ckb-cmd-ghost-icon" aria-label="刷新资料" :title="loading ? '正在刷新…' : '刷新资料'" :disabled="loading || !canAsk" @click="loadDocuments(false, true)"><i class="fa-solid fa-rotate-right" :class="{ 'fa-spin': loading }" aria-hidden="true"></i></button>
+              <button v-if="showingProjects" type="button" class="ckb-cmd-ghost-icon" aria-label="切换到全部文件" title="查看全部文件列表" @click="showAllFiles"><i class="fa-regular fa-file-lines" aria-hidden="true"></i></button>
+              <button v-else-if="!activeProjectId" type="button" class="ckb-cmd-ghost-icon" aria-label="返回项目视图" title="返回项目目录视图" @click="showProjectRoot"><i class="fa-regular fa-folder" aria-hidden="true"></i></button>
+              <button v-if="!selectionCount" type="button" class="ckb-cmd-ghost-icon is-ai" aria-label="向 AI 智能问答" :disabled="!canAsk || busy || selectionBusy" :title="activeProject ? '基于当前目录向 AI 提问' : '向 AI 智能问答'" @click="askLibrary"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></button>
+              <button v-if="activeProject && activeProject.can_manage" type="button" class="ckb-cmd-ghost-icon" aria-label="项目设置" title="项目设置" @click="startProjectEditor(activeProject)"><i class="fa-solid fa-sliders" aria-hidden="true"></i></button>
+            </div>
+          </header>
 
+          <p v-if="!activeProject && mode === 'library'" class="ckb-library-description">{{ departmentPage ? '查看本部门项目与独立资料，点击项目进入下级目录。' : '按部门、项目或文件查找资料。部门可在左侧栏切换。' }}</p>
+          <p v-if="catalogueInitialLoading" class="ckb-directory-loading" role="status"><span class="ckb-loading-spinner" aria-hidden="true"></span>正在加载资料，请稍候…</p>
+          <section v-show="filterDrawerOpen" class="ckb-filter-popover" aria-label="筛选条件">
+            <select v-model="personFilter" aria-label="人员筛选" @change="mineOnly = false"><option value="">全部人员</option><option value="__mine__">与我相关（创建/上传）</option><option v-for="u in personFilterOptions" :key="u" :value="u">{{ u }}</option></select>
+            <select :value="workFilterValue" aria-label="快捷范围" @change="setWorkFilter($event.target.value)"><option value="">全部范围</option><option value="favorites">我的收藏{{ collectionFavoritesCount ? '（' + collectionFavoritesCount + '）' : '' }}</option><option value="failed">处理失败{{ failedCount ? '（' + failedCount + '）' : '' }}</option></select>
+            <select v-if="mode !== 'cases' && !(departmentPage && fixedDepartmentContext)" :value="departmentFilter" :disabled="busy" @change="setDepartmentFilter($event.target.value)" aria-label="所属部门"><option value="">全部部门</option><option v-for="item in departmentOptions" :key="item.id" :value="item.id">{{ item.label }}</option><option value="unassigned">待归类</option></select>
+            <select v-if="!showingProjects" v-model="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="pdf">PDF</option><option value="word">Word 文档</option><option value="sheet">Excel 表格</option><option value="slides">PPT 演示</option><option value="image">图片</option><option value="media">音视频</option><option value="text">文本/其他</option></select>
+            <select v-model="permissionFilter" aria-label="权限范围"><option value="">全部权限</option><option value="internal">内部公开</option><option value="restricted">仅指定人</option><option value="secret">机密</option></select>
+            <select v-if="industryOptions.length" v-model="industryFilter" aria-label="筛选行业"><option value="">全部行业</option><option v-for="item in industryOptions" :key="item">{{ item }}</option></select>
+            <select v-model="reviewFilter" aria-label="复核状态"><option value="">全部复核状态</option><option>待复核</option><option>已复核</option><option>参考资料</option></select>
+            <select v-model="sortOrder" aria-label="排序方式"><option value="updated">按更新时间</option><option value="title">按名称排序</option><option v-if="showingProjects" value="docs">按资料数排序</option></select>
+            <div class="ckb-filter-dates"><select v-model="dateField" aria-label="时间类型"><option value="modified_at">更新时间</option><option value="created_at">上传时间</option></select><input type="date" v-model="dateFrom" aria-label="开始日期" :max="dateTo || undefined"><span>–</span><input type="date" v-model="dateTo" aria-label="结束日期" :min="dateFrom || undefined"></div>
+            <button type="button" class="ckb-text-link" @click="clearAllFilters">清空筛选</button>
+          </section>
+
+          <p v-if="activeProject &amp;&amp; !activeProject.can_manage" id="ckb-directory-write-policy" class="ckb-directory-write-policy" role="status"><i class="fa-solid fa-lock" aria-hidden="true"></i>只读项目：仅项目创建者或管理员可新建目录、上传文件。</p>
+          <p v-if="projectError && !projectEditorOpen" class="ckb-service-error" role="alert">{{ projectError }} <button @click="loadProjectDirectories">重试加载项目</button></p>
+          <div v-if="fileClipboard" class="ckb-file-clipboard" role="status"><span>{{ fileClipboard.action === 'cut' ? '待移动' : fileClipboard.completed ? '已复制，可继续粘贴' : '待复制' }}：<strong>{{ fileClipboard.title }}</strong></span><small>进入目标目录后粘贴 · {{ fileClipboard.action === 'cut' ? 'Ctrl+X' : 'Ctrl+C' }} / Ctrl+V</small><button :disabled="clipboardBusy" aria-label="取消待粘贴文件" @click="clearFileClipboard">取消</button></div>
+          <div v-if="mode === 'cases'" class="ckb-case-intro"><div class="ckb-note-tools"><button class="ckb-cmd-btn" :disabled="noteCreating || !!openingDirectoryId || !canAsk || (activeProject && !activeProject.can_manage)" @click="createRichNote"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>{{ noteCreating ? '正在创建…' : '新建图文笔记' }}</button><button class="ckb-cmd-btn" :disabled="!canAsk" title="记录到自己的经验空间" @click="openQuickCapture"><i class="fa-solid fa-pen-nib" aria-hidden="true"></i>随手记录</button></div></div><p v-if="mode==='cases' && noteError" class="ckb-service-error" role="alert">{{ noteError }}<button @click="loadNotes">重试</button></p>
+          <div v-if="libraryIntent === 'compare'" class="ckb-compare-intent" role="status"><div><strong>先选择资料，再比较结论</strong><span>勾选至少 2 份可检索资料，下一步进入问答确认比较问题。</span></div><button @click="libraryIntent = ''">退出比较</button></div>
+
+          <section v-if="statusFilter === 'failed' &amp;&amp; !activeProjectId &amp;&amp; retryTrackedDocuments.length" class="ckb-retry-receipts" aria-label="最近重试的资料"><header><button type="button" class="ckb-retry-toggle" :aria-expanded="retryReceiptsExpanded" aria-controls="ckb-retry-receipt-details" @click="setRetryReceiptsExpanded(!retryReceiptsExpanded)"><strong>最近重试</strong><span class="ckb-retry-summary">{{ retryReceiptSummary }}</span><small class="ckb-retry-latest" :title="retryTrackedDocuments[0].title">最新：{{ retryTrackedDocuments[0].title }}</small><span class="ckb-retry-toggle-label">{{ retryReceiptsExpanded ? '收起' : '展开' }}<i class="fa-solid" :class="retryReceiptsExpanded ? 'fa-chevron-up' : 'fa-chevron-down'" aria-hidden="true"></i></span></button></header><div v-show="retryReceiptsExpanded" id="ckb-retry-receipt-details"><p class="ckb-retry-explanation">重试沿用原位置。处理完成后会退出失败列表，结果仍可在这里查看。</p><article v-for="doc in retryTrackedDocuments" :key="doc.id" :data-retry-document-id="doc.id"><div><strong>{{ doc.title }}</strong><small>{{ documentLocationLabel(doc) }}</small><span :class="'ckb-retry-result-' + doc.state">{{ retryResultLabel(doc) }}</span></div><nav :aria-label="'重试结果操作：' + doc.title"><button v-if="canOpenDocumentDirectory(doc)" @click="openDocumentDirectory(doc)">打开所在目录</button><span v-else :title="documentDirectoryReason(doc)">仅文件阅读权，未开放项目目录</span><button @click="openDocument(doc)">查看文件</button><button v-if="doc.state === 'failed'" @click="showFailureDetails(doc)">失败详情</button></nav></article></div></section>
+
+          <div v-if="selectionCount > 0" class="ckb-selection-bar has-selection" role="region" aria-label="批量选择操作">
+            <span class="ckb-scope-counter"><i aria-hidden="true" class="fa-solid fa-crosshairs"></i>已选 {{ selectionSummary }}<small class="ckb-selection-explanation">仅基于所选范围回答</small><template v-if="selectedProjectIds.length || selectedFolderIds.length">（含下级目录）</template></span>
+            <div class="ckb-selection-actions">
+              <div v-if="showingProjects && mode === 'library' && selectedManageableProjects.length > 0" class="ckb-batch-dept-group">
+                <select v-model="batchDepartmentTarget" class="ckb-batch-dept-select" aria-label="选择目标部门" :disabled="batchDepartmentBusy">
+                  <option value="">归类到部门…</option>
+                  <option v-for="item in departmentOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
+                </select>
+                <button type="button" class="ckb-cmd-btn" :disabled="!batchDepartmentTarget || batchDepartmentBusy" @click="batchAssignDepartment">{{ batchDepartmentBusy ? '归类中…' : '应用归类' }}</button>
+              </div>
+              <button type="button" :disabled="busy || selectionBusy || batchDepartmentBusy" @click="clearSelection">清空选择</button>
+              <button type="button" class="ckb-cmd-btn is-primary" :disabled="!canAsk || busy || selectionBusy || batchDepartmentBusy || (libraryIntent === 'compare' && selectedIds.length < 2)" @click="askLibrary">{{ selectionBusy ? '正在准备资料…' : '基于所选资料提问' }} <i aria-hidden="true" class="fa-solid fa-arrow-right"></i></button>
+            </div>
+          </div>
+
+          <div class="ckb-library-body">
+            <details v-if="activeProject && mode === 'library'" open class="ckb-project-navigation">
+              <summary>项目目录</summary>
+              <nav aria-label="项目目录导航">
+                <button type="button" class="ckb-project-root-link" :title="activeProject.name" :aria-current="!activeFolderId ? 'location' : undefined" @click="openDirectory(activeProject)"><i class="fa-regular fa-folder-open" aria-hidden="true"></i><span>{{ activeProject.name }}</span></button>
+                <ul><li v-for="row in projectDirectoryNavigation" :key="row.folder.id"><button type="button" :style="{paddingInlineStart: (14 + Math.min(row.depth, 8) * 14) + 'px'}" :title="folderLabel(row.folder)" :aria-current="activeFolderId === row.folder.id ? 'location' : undefined" @click="openDirectory(activeProject, row.folder.id)"><i class="fa-regular fa-folder" aria-hidden="true"></i><span>{{ row.folder.name }}</span></button></li></ul>
+                <p v-if="!projectDirectoryNavigation.length">暂无子目录</p>
+              </nav>
+            </details>
+            <div class="ckb-library-main">
+              <div v-if="showingProjects" ref="documentTable" class="ckb-directory-grid ckb-table-scroll ckb-directory-stage" aria-label="项目目录" role="list">
+                <div v-if="pagedProjectDirectories.length || pagedProjectNotes.length" class="ckb-project-list-head">
+                  <input class="ckb-directory-check" type="checkbox" aria-label="全选本页项目" :checked="allPagedProjectsSelected" :disabled="busy || selectionBusy" @change="toggleSelectAllProjects">
+                  <button type="button" class="ckb-sort-th" :class="{ 'is-sorted': sortOrder === 'title' }" @click="toggleColumnSort('title')">项目名称<i :class="sortIconClass('title')" aria-hidden="true"></i></button><span class="ckb-col-proj-summary">简介 / 行业</span><span class="ckb-head-department">{{ mode === 'cases' ? '分类' : '所属部门' }}</span><span class="ckb-head-creator">创建人</span><span class="ckb-head-uploaders">参与上传</span><span class="ckb-head-permission">权限</span><button type="button" class="ckb-sort-th" :class="{ 'is-sorted': sortOrder === 'docs' }" @click="toggleColumnSort('docs')">资料数<i :class="sortIconClass('docs')" aria-hidden="true"></i></button><button type="button" class="ckb-sort-th" :class="{ 'is-sorted': sortOrder === 'updated' }" @click="toggleColumnSort('updated')">更新时间<i :class="sortIconClass('updated')" aria-hidden="true"></i></button><span class="ckb-head-actions">操作</span>
+                </div>
+                <el-popover v-for="project in pagedProjectDirectories" :key="project.id" placement="right-start" strategy="fixed" transition="none" :reference-el="projectPreview.reference || undefined" :fallback-placements="['left-start','right-end','left-end','bottom-start','top-start']" :width="380" :visible="projectPreview.id === project.id" :trigger="[]" :show-after="0" :hide-after="0" :persistent="false" :show-arrow="false" :offset="14" :enterable="true" popper-class="ckb-project-detail-popover">
+                  <template #reference><article class="ckb-project-directory ckb-project-row" @dblclick="openFromDoubleClick(project,$event)" role="listitem" :class="{ opening: openingDirectoryId === project.id, selected: selectedProjectIds.includes(project.id) }" :data-project-preview-row="project.id" tabindex="0" :aria-label="'项目：' + project.name">
+                    <input class="ckb-directory-check" type="checkbox" :aria-label="'选择项目：'+project.name" title="包含全部下级目录中可访问且已完成索引的资料" :checked="selectedProjectIds.includes(project.id)" :disabled="busy||selectionBusy" @click.stop @dblclick.stop @change="toggleDirectorySelection('project',project.id)">
+                    <div class="ckb-project-name-cell">
+                      <button type="button" class="ckb-project-door" :aria-label="'进入项目：' + project.name" @click.stop="dismissProjectPreview(); openDirectory(project)" @keydown.enter.stop @keydown.space.stop>
+                        <svg class="ckb-folder-yellow-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#F5B82E" d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.3c.7 0 1.35.34 1.75.9L12.2 6.5H19A2.5 2.5 0 0 1 21.5 9v9.5A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V6.5Z"/><path fill="#FBC94A" d="M2.5 9.2h19v9.3A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V9.2Z"/></svg>
+                        <span class="ckb-project-name-text" :title="project.name">{{ project.name }}</span><em class="ckb-simple-permission" :class="'is-' + permissionBadge(project).tone">{{ permissionBadge(project).label }}</em>
+                      </button>
+                      <button type="button" class="ckb-pin-btn" :class="{ 'is-pinned': pinnedProjectIds.includes(project.id) }" :aria-label="(pinnedProjectIds.includes(project.id) ? '取消置顶：' : '置顶项目：') + project.name" :title="pinnedProjectIds.includes(project.id) ? '取消置顶' : '置顶到首页快捷入口'" @click.stop="togglePinProject(project)"><i :class="pinnedProjectIds.includes(project.id) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i></button>
+                    </div>
+                    <span class="ckb-project-summary" :class="{ 'is-muted': projectSummaryText(project) === '—' }" :title="projectSummaryText(project) === '—' ? '' : projectSummaryText(project)">{{ projectSummaryText(project) }}</span>
+                    <span class="ckb-project-dept">{{ project.department ? departmentLabel(project.department) : (caseCategories.includes(project.category) ? project.category : '待归类') }}</span>
+                    <span class="ckb-project-creator"><span class="ckb-uploader-cell" :title="'创建人：' + projectContributors(project).creator"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(projectContributors(project).creator)]" aria-hidden="true">{{ uploaderInitial(projectContributors(project).creator) }}</i><span>{{ projectContributors(project).creator }}</span></span></span>
+                    <span class="ckb-project-uploaders" :title="projectContributors(project).tooltip"><template v-if="projectContributors(project).others.length"><span class="ckb-uploader-cell"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(projectContributors(project).others[0].name)]" aria-hidden="true">{{ uploaderInitial(projectContributors(project).others[0].name) }}</i><span>{{ projectContributors(project).others[0].name }}</span><em v-if="projectContributors(project).others.length > 1" class="ckb-extra-count">+{{ projectContributors(project).others.length - 1 }}</em></span></template><span v-else class="ckb-muted-cell">{{ projectContributors(project).hasCreatorUpload ? '同创建人' : '—' }}</span></span>
+                    <span class="ckb-project-perm"><em :class="['ckb-perm-chip', 'is-' + permissionBadge(project).tone]"><i v-if="permissionBadge(project).tone === 'secret'" class="fa-solid fa-lock" aria-hidden="true"></i><i v-else-if="permissionBadge(project).tone === 'restricted'" class="fa-solid fa-user" aria-hidden="true"></i>{{ permissionBadge(project).label }}</em></span>
+                    <span class="ckb-project-doc-count">{{ project.document_count ?? 0 }} 份</span>
+                    <time class="ckb-project-date" :datetime="project.updated_at || project.modified_at || project.created_at">{{ projectCardDate(project.updated_at || project.modified_at || project.created_at) }}</time>
+                    <div class="ckb-project-card-actions"><button type="button" class="ckb-row-action-link is-primary-link" :aria-label="'打开项目：' + project.name" @click.stop="dismissProjectPreview(); openDirectory(project)">打开</button><button type="button" class="ckb-row-action-link" :data-project-preview-trigger="project.id" :aria-label="'查看详情：' + project.name" :title="'项目简介'" :aria-expanded="projectPreview.id === project.id" :aria-controls="'ckb-project-preview-' + project.id" @click.stop="toggleProjectPreview(project, $event)">简介</button><button v-if="project.can_manage" type="button" class="ckb-row-action-link" :aria-label="'编辑项目：' + project.name" @click.stop="dismissProjectPreview(); startProjectEditor(project)">设置</button><span v-else class="ckb-read-only" title="仅创建者或管理员可修改和删除">只读</span></div>
+                  </article></template>
+                  <section :id="'ckb-project-preview-' + project.id" class="ckb-project-preview" :aria-label="'项目详情：' + project.name" @pointerenter="holdProjectPreview" @pointerleave="leaveProjectPreview(project, $event)" @focusin="holdProjectPreview" @focusout="leaveProjectPreview(project, $event)">
+                    <header class="ckb-project-preview-header"><span class="ckb-preview-folder" aria-hidden="true"><svg class="ckb-folder-yellow-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#F5B82E" d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.3c.7 0 1.35.34 1.75.9L12.2 6.5H19A2.5 2.5 0 0 1 21.5 9v9.5A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V6.5Z"/><path fill="#FBC94A" d="M2.5 9.2h19v9.3A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V9.2Z"/></svg></span><div><strong>{{ project.name }}</strong><div class="ckb-project-preview-labels"><span>{{ project.department ? departmentLabel(project.department) : '待归类' }}</span><span>{{ permissionBadge(project).label }}</span></div></div><button type="button" class="ckb-project-preview-close" aria-label="关闭项目简介" @click="dismissProjectPreview(true)"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></header>
+                    <div class="ckb-project-preview-content"><p class="ckb-project-preview-description" :class="{'is-empty':!project.description}">{{ project.description || '暂无项目简介' }}</p><div class="ckb-project-preview-stats"><div><strong>{{ project.folder_count ?? '—' }}</strong><span>目录</span></div><div><strong>{{ project.document_count ?? '—' }}</strong><span>资料</span></div></div><dl><div v-if="project.industry"><dt>行业</dt><dd>{{ project.industry }}</dd></div><div v-if="project.owner"><dt>创建人</dt><dd>{{ project.owner }}</dd></div><div><dt>{{ project.updated_at || project.modified_at ? '更新于' : '创建于' }}</dt><dd>{{ projectCardDate(project.updated_at || project.modified_at || project.created_at, true) }}</dd></div></dl><div v-if="project.tags?.length" class="ckb-project-preview-tags"><span v-for="tag in project.tags" :key="tag">{{ tag }}</span></div></div>
+                    <p v-if="!project.can_manage" class="ckb-project-preview-access">你拥有阅读权限；仅项目创建者或管理员可修改和删除。</p>
+                    <footer class="ckb-project-preview-footer"><button type="button" @click="dismissProjectPreview(); openDirectory(project)">打开项目<i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></footer>
+                  </section>
+                </el-popover>
+                <knowledge-paste-progress v-for="item in visiblePasteTasks" :key="item.id" :item="item" :busy="clipboardBusy" @retry="retryPasteTask" @dismiss="dismissPasteTask"/><knowledge-upload-progress-row v-for="item in visibleUploadTasks" :key="item.client_id" :item="item" @open="uploadOpen=true"/>
+                <article v-for="row in pagedProjectNotes" :key="'note:'+row.id" class="ckb-root-file-row ckb-project-row" role="listitem">
+                  <input class="ckb-directory-check" type="checkbox" :aria-label="'选择笔记：'+row.title" :checked="!!row.document && selectedIds.includes(row.document.id)" :disabled="busy || selectionBusy || !row.document || row.document.state!=='ready'" @click.stop @change="toggleSelection(row.document)">
+                  <div class="ckb-project-name-cell"><button type="button" class="ckb-project-door" @click.stop="editRichNote(row.id)"><span class="ckb-file-badge" style="background-color:#2563eb" aria-hidden="true">笔</span><span class="ckb-project-name-text" :title="row.title">{{ row.title }}</span></button><em v-if="row.note.index_state==='failed'" class="ckb-row-alert is-failed">失败</em><em v-else-if="!row.note.published_revision" class="ckb-row-alert is-processing">草稿</em></div>
+                  <span class="ckb-project-summary" :title="row.project?.name || ''">{{ row.project?.name || '图文笔记' }}</span>
+                  <span class="ckb-project-dept">图文笔记</span>
+                  <span class="ckb-project-creator"><span class="ckb-uploader-cell"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(row.note.created_by)]" aria-hidden="true">{{ uploaderInitial(row.note.created_by) }}</i><span>{{ row.note.created_by || '成员' }}</span></span></span>
+                  <span class="ckb-project-uploaders"><span class="ckb-muted-cell">同创建人</span></span>
+                  <span class="ckb-project-perm"><em class="ckb-perm-chip is-internal">内部公开</em></span>
+                  <span class="ckb-project-doc-count">笔记</span>
+                  <time class="ckb-project-date">{{ formatIsoDate(row.modified_at) }}</time>
+                  <div class="ckb-project-card-actions" @click.stop><button type="button" class="ckb-row-action-link is-primary-link" @click.stop="editRichNote(row.id)">编辑</button><button v-if="row.document" type="button" class="ckb-row-action-link" @click.stop="openDocument(row.document)">阅读</button><button type="button" class="ckb-row-action-link is-danger-link" :disabled="noteDeleting" @click.stop="deleteRichNote(row.id)">删除</button></div>
+                </article>
+                <header v-if="pagedDocuments.length" class="ckb-independent-heading"><h3>{{ mode === 'cases' ? '独立经验文件' : departmentPage ? '本部门独立资料' : '独立资料' }}</h3><span>未归入项目的文件</span></header>
+                <div v-if="pagedDocuments.length" class="ckb-independent-head" aria-hidden="true"><span></span><span>资料名称</span><span>所属部门</span><span>类型</span><span>最近更新</span><span>操作</span></div>
+                <article v-for="doc in pagedDocuments" :key="doc.id" :data-document-id="doc.id" :aria-busy="operationPending('delete:'+doc.id)" tabindex="0" @click="openDetailDrawer(doc)" @contextmenu="openFileContext(doc,$event)" @keydown="fileRowKey(doc,$event)" :class="{'ckb-file-cut':fileClipboard?.action==='cut' &amp;&amp; fileClipboard.id===doc.id, 'is-drawer-active': detailDrawerLiveDoc?.id === doc.id}" class="ckb-root-file-row ckb-project-row" role="listitem" @dblclick="openFileFromDoubleClick(doc,$event)">
+                  <input class="ckb-directory-check" type="checkbox" :aria-label="'选择资料：'+doc.title" :checked="selectedIds.includes(doc.id)" :disabled="busy||selectionBusy||!doc.can_read||doc.state!=='ready'" @click.stop @dblclick.stop @change="toggleSelection(doc)">
+                  <div class="ckb-project-name-cell"><button type="button" class="ckb-project-door" @click.stop="openDocument(doc)"><span class="ckb-file-badge" :style="{ backgroundColor: fileBadgeInfo(doc).bg }" aria-hidden="true">{{ fileBadgeInfo(doc).label }}</span><span class="ckb-project-name-text" :title="displayDocumentTitle(doc)">{{ displayDocumentTitle(doc) }}</span></button><em v-if="!doc.can_read" class="ckb-row-alert is-locked">需授权</em><em v-else-if="doc.state === 'failed'" class="ckb-row-alert is-failed">失败</em></div>
+                  <span class="ckb-project-summary" :class="{ 'is-muted': !doc.description && !doc.industry }" :title="doc.description || doc.industry || ''">{{ doc.description || doc.industry || '独立文件' }}</span>
+                  <span class="ckb-project-dept">{{ itemDepartment(doc) ? departmentLabel(itemDepartment(doc)) : '独立文件' }}</span>
+                  <span class="ckb-project-creator"><span class="ckb-uploader-cell"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(uploaderName(doc))]" aria-hidden="true">{{ uploaderInitial(uploaderName(doc)) }}</i><span>{{ uploaderName(doc) }}</span></span></span>
+                  <span class="ckb-project-uploaders"><span class="ckb-muted-cell">独立文件</span></span>
+                  <span class="ckb-project-perm"><em :class="['ckb-perm-chip', 'is-' + permissionBadge(doc).tone]"><i v-if="permissionBadge(doc).tone === 'secret'" class="fa-solid fa-lock" aria-hidden="true"></i><i v-else-if="permissionBadge(doc).tone === 'restricted'" class="fa-solid fa-user" aria-hidden="true"></i>{{ permissionBadge(doc).label }}</em></span>
+                  <span class="ckb-project-doc-count">{{ doc.format || '文件' }}</span>
+                  <time class="ckb-project-date">{{ doc.date }}</time>
+                  <div class="ckb-project-card-actions" @click.stop><button v-if="doc.can_read" type="button" class="ckb-row-action-link is-primary-link" @click.stop="openDocument(doc)">{{ doc.media_kind ? '播放' : '阅读' }}</button><button type="button" class="ckb-row-action-link" :class="{ 'is-active': detailDrawerLiveDoc?.id === doc.id }" :aria-label="'查看详情：' + doc.title" @click.stop="openDetailDrawer(doc)">详情</button><knowledge-file-menu :delete-busy="operationPending('delete:'+doc.id)" :can-copy="canClipboardDocument(doc)" @copy="putFileClipboard($event,'copy')" @cut="putFileClipboard($event,'cut')" @history="showFileVersions" @copy-link="copyDocumentLink" :doc="doc" :can-move="canMoveDocument(doc)" @move="startMove" @manage="editDocument" @remove="deleteDocument" :h5-enabled="service.h5_enabled" @h5="$emit('generate-h5',$event)"/><button v-if="!doc.can_read" type="button" class="ckb-row-action-link" @click.stop="requestAccess(doc)">{{ doc.request_status === 'pending' ? '审批中' : '申请' }}</button></div>
+                </article>
+                <nav v-if="currentCollection === 'library' && rootFilePageCount > 1" class="ckb-independent-pagination" aria-label="独立资料分页"><span>共 {{ sortedDocuments.length }} 份独立资料 · {{ currentRootFilePage }} / {{ rootFilePageCount }} 页</span><button type="button" :disabled="currentRootFilePage <= 1" @click="rootFilePage = currentRootFilePage - 1">上一页独立资料</button><button type="button" :disabled="currentRootFilePage >= rootFilePageCount" @click="rootFilePage = currentRootFilePage + 1">下一页独立资料</button></nav>
+                <div v-if="!visibleProjectDirectories.length && !filteredDocuments.length && !pagedProjectNotes.length && !visibleUploadTasks.length" class="ckb-space-empty ckb-project-empty-small"><h3>{{ loading ? '正在加载项目…' : directorySearchActive ? '没有匹配的项目或文件' : '暂无项目' }}</h3><div class="ckb-space-empty-actions"><button v-if="directorySearchActive" class="ckb-button ckb-button-outline" @click="resetFilters">清除筛选</button><button class="ckb-button ckb-button-primary" :disabled="!canAsk || loading" @click="startProjectEditor()"><i class="fa-solid fa-plus" aria-hidden="true"></i>新建项目</button></div></div><p v-if="projectError" class="ckb-service-error" role="alert">{{ projectError }}<button @click="loadProjectDirectories">重新加载</button></p>
+              </div>
+              <div v-else ref="documentTable" class="ckb-table-scroll" tabindex="0" aria-label="资料列表，可滚动">
+                <table v-if="catalogueLoading || visibleFolders.length || visiblePasteTasks.length || visibleUploadTasks.length || libraryRows.length || !visibleFolders.length" class="ckb-document-table ckb-compact-table" :aria-busy="catalogueLoading">
+                  <thead><tr><th class="ckb-check-column"><input class="ckb-directory-check" type="checkbox" aria-label="全选本页文件" :checked="allPagedFilesSelected" :disabled="busy || selectionBusy || !selectablePagedFileIds.length" @change="toggleSelectAllFiles"></th><th class="ckb-col-name"><button type="button" class="ckb-sort-th" :class="{ 'is-sorted': sortOrder === 'title' }" @click="toggleColumnSort('title')">{{ visibleFolders.length ? '名称' : '文件名称' }}<i :class="sortIconClass('title')" aria-hidden="true"></i></button></th><th class="ckb-col-perm">权限</th><th class="ckb-col-uploader">{{ visibleFolders.length ? '创建 / 上传人' : '上传人' }}</th><th class="ckb-col-date"><button type="button" class="ckb-sort-th" :class="{ 'is-sorted': sortOrder === 'updated' }" @click="toggleColumnSort('updated')">更新日期<i :class="sortIconClass('updated')" aria-hidden="true"></i></button></th><th class="ckb-col-actions">操作</th></tr></thead>
+                  <tbody>
+                    <tr v-if="catalogueLoading && !visibleFolders.length && !libraryRows.length && !visibleUploadTasks.length && !visiblePasteTasks.length" class="ckb-catalogue-loading-row"><td colspan="6"><div class="ckb-catalogue-skeleton" aria-hidden="true"><span></span><span></span><span></span></div></td></tr>
+                    <tr v-for="folder in visibleFolders" :key="'folder:'+folder.id" class="ckb-compact-row ckb-folder-table-row" :class="{ opening: openingDirectoryId === folder.id, selected: selectedFolderIds.includes(folder.id) }" tabindex="0" @click="openDirectory(activeProject, folder.id)" @dblclick="openFromDoubleClick(activeProject, $event, folder.id)">
+                      <td @click.stop><input class="ckb-directory-check" type="checkbox" :aria-label="'选择目录：'+folder.name" title="包含下级目录中可访问且已完成索引的资料" :checked="selectedFolderIds.includes(folder.id)" :disabled="busy||selectionBusy" @change="toggleDirectorySelection('folder',folder.id)"></td>
+                      <td class="ckb-name-cell"><div class="ckb-name-inline"><button type="button" class="ckb-name-btn" @click.stop="openDirectory(activeProject, folder.id)"><svg class="ckb-folder-yellow-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="#F5B82E" d="M2.5 6.5A2.5 2.5 0 0 1 5 4h4.3c.7 0 1.35.34 1.75.9L12.2 6.5H19A2.5 2.5 0 0 1 21.5 9v9.5A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V6.5Z"/><path fill="#FBC94A" d="M2.5 9.2h19v9.3A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5V9.2Z"/></svg><span class="ckb-name-text" :title="folder.name">{{ folder.name }}</span></button><em class="ckb-folder-count-pill">{{ folderSummary(folder).count }} 份</em></div></td>
+                      <td><em :class="['ckb-perm-chip', 'is-' + permissionBadge(activeProject).tone]"><i v-if="permissionBadge(activeProject).tone === 'secret'" class="fa-solid fa-lock" aria-hidden="true"></i><i v-else-if="permissionBadge(activeProject).tone === 'restricted'" class="fa-solid fa-user" aria-hidden="true"></i>{{ permissionBadge(activeProject).label }}</em></td>
+                      <td><span class="ckb-uploader-cell" :title="folderSummary(folder).tooltip"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(folderSummary(folder).primaryUploader)]" aria-hidden="true">{{ uploaderInitial(folderSummary(folder).primaryUploader) }}</i><span>{{ folderSummary(folder).primaryUploader }}</span><em v-if="folderSummary(folder).extraCount > 0" class="ckb-extra-count">+{{ folderSummary(folder).extraCount }}</em></span></td>
+                      <td class="ckb-date-cell">{{ folderSummary(folder).latestDate }}</td>
+                      <td class="ckb-table-actions" @click.stop><button type="button" class="ckb-row-action-link is-primary-link" @click.stop="openDirectory(activeProject, folder.id)">打开</button><button v-if="activeProject && activeProject.can_manage" type="button" class="ckb-row-action-link" :aria-label="'编辑目录：' + folder.name" @click.stop="startFolderEditor(folder)">编辑</button></td>
+                    </tr>
+                    <tr v-for="item in visiblePasteTasks" :key="item.id"><td colspan="6"><knowledge-paste-progress :item="item" :busy="clipboardBusy" @retry="retryPasteTask" @dismiss="dismissPasteTask"/></td></tr>
+                    <tr v-for="item in visibleUploadTasks" :key="item.client_id" class="ckb-upload-pending-table-row"><td colspan="6"><knowledge-upload-progress-row :item="item" @open="uploadOpen=true"/></td></tr>
+                    <template v-for="row in pagedLibraryRows" :key="row.kind+':'+row.id">
+                    <tr v-if="row.kind==='note'" class="ckb-compact-row" :class="{ selected: row.document && selectedIds.includes(row.document.id) }">
+                      <td><input type="checkbox" :aria-label="'选择笔记：'+row.title" :checked="!!row.document && selectedIds.includes(row.document.id)" :disabled="busy || selectionBusy || !row.document || row.document.state!=='ready'" @change="toggleSelection(row.document)"></td>
+                      <td class="ckb-name-cell"><div class="ckb-name-inline"><button type="button" class="ckb-name-btn" @click="editRichNote(row.id)"><span class="ckb-file-badge" style="background-color:#2563eb" aria-hidden="true">笔</span><span class="ckb-name-text" :title="row.title">{{ row.title }}</span></button><em v-if="row.note.index_state==='failed'" class="ckb-row-alert is-failed">处理失败</em><em v-else-if="!row.note.published_revision" class="ckb-row-alert is-processing">草稿</em></div></td>
+                      <td><em class="ckb-perm-chip is-internal">内部公开</em></td>
+                      <td><span class="ckb-uploader-cell"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(row.note.created_by)]" aria-hidden="true">{{ uploaderInitial(row.note.created_by) }}</i><span>{{ row.note.created_by || '成员' }}</span></span></td>
+                      <td class="ckb-date-cell">{{ formatIsoDate(row.modified_at) }}</td>
+                      <td class="ckb-table-actions"><button type="button" class="ckb-row-action-link is-primary-link" @click="editRichNote(row.id)">编辑</button><button v-if="row.document" type="button" class="ckb-row-action-link" @click="openDocument(row.document)">阅读</button><button type="button" class="ckb-row-action-link is-danger-link" :disabled="noteDeleting" @click="deleteRichNote(row.id)">删除</button></td>
+                    </tr>
+                    <template v-else>
+                    <tr v-for="doc in [row.document]" :key="doc.id" class="ckb-compact-row" :data-document-id="doc.id" :aria-busy="operationPending('delete:'+doc.id)" tabindex="0" @click="openDetailDrawer(doc)" @contextmenu="openFileContext(doc,$event)" @keydown="fileRowKey(doc,$event)" @dblclick="openFileFromDoubleClick(doc,$event)" :class="{ selected: selectedIds.includes(doc.id), locked: !doc.can_read, 'ckb-file-cut': fileClipboard?.action==='cut' &amp;&amp; fileClipboard.id===doc.id, 'is-drawer-active': detailDrawerLiveDoc?.id === doc.id }">
+                      <td @click.stop><input type="checkbox" :checked="selectedIds.includes(doc.id)" :disabled="busy || !doc.can_read || doc.state !== 'ready'" :aria-label="'选择资料：' + doc.title" @change="toggleSelection(doc)"></td>
+                      <td class="ckb-name-cell">
+                        <div class="ckb-name-inline">
+                          <button type="button" class="ckb-name-btn" :class="{ 'is-failed-name': doc.state === 'failed' }" @click.stop="openDocument(doc)"><span class="ckb-file-badge" :style="{ backgroundColor: fileBadgeInfo(doc).bg }" aria-hidden="true">{{ fileBadgeInfo(doc).label }}</span><i v-if="!doc.can_read" class="fa-solid fa-lock ckb-file-lock" aria-label="无访问权限"></i><span class="ckb-name-text" :title="displayDocumentTitle(doc)">{{ displayDocumentTitle(doc) }}</span></button>
+                          <em v-if="!doc.can_read" class="ckb-row-alert is-locked">需授权</em>
+                          <em v-else-if="doc.state === 'failed'" class="ckb-row-alert is-failed" :title="doc.status_message || '处理失败'">处理失败</em>
+                          <em v-else-if="['queued','uploading','parsing','indexing'].includes(doc.state)" class="ckb-row-alert is-processing">处理中</em>
+                          <em v-if="pasteDocumentStatus(doc)" class="ckb-row-alert is-processing">{{ pasteDocumentStatus(doc) }}</em>
+                        </div>
+                      </td>
+                      <td><em :class="['ckb-perm-chip', 'is-' + permissionBadge(doc).tone]"><i v-if="permissionBadge(doc).tone === 'secret'" class="fa-solid fa-lock" aria-hidden="true"></i><i v-else-if="permissionBadge(doc).tone === 'restricted'" class="fa-solid fa-user" aria-hidden="true"></i>{{ permissionBadge(doc).label }}</em></td>
+                      <td><span class="ckb-uploader-cell"><i :class="['ckb-uploader-avatar', 'tone-' + uploaderColorIndex(uploaderName(doc))]" aria-hidden="true">{{ uploaderInitial(uploaderName(doc)) }}</i><span :title="uploaderName(doc)">{{ uploaderName(doc) }}</span></span></td>
+                      <td class="ckb-date-cell">{{ doc.date }}</td>
+                      <td class="ckb-table-actions" @click.stop>
+                        <template v-if="doc.state === 'failed'">
+                          <button v-if="doc.can_manage && doc.can_read && doc.has_original" type="button" class="ckb-row-action-link is-primary-link" :disabled="operationPending('retry:'+doc.id)" @click.stop="retryDocument(doc)">重试</button>
+                          <button type="button" class="ckb-row-action-link" :class="{ 'is-active': detailDrawerLiveDoc?.id === doc.id }" :aria-label="'查看详情：' + doc.title" @click.stop="openDetailDrawer(doc)">详情</button>
+                          <button v-if="doc.can_manage && doc.can_read" type="button" class="ckb-row-action-link is-danger-link" :disabled="operationPending('delete:'+doc.id)" :aria-label="'删除失败资料：' + doc.title" @click.stop="deleteDocument(doc)">删除</button>
+                        </template>
+                        <template v-else-if="doc.can_read">
+                          <button type="button" class="ckb-row-action-link is-primary-link" @click.stop="openDocument(doc)">{{ doc.media_kind ? '播放' : '阅读' }}</button>
+                          <button type="button" class="ckb-row-action-link" :class="{ 'is-active': detailDrawerLiveDoc?.id === doc.id }" :aria-label="'查看详情：' + doc.title" @click.stop="openDetailDrawer(doc)">详情</button>
+                          <knowledge-file-menu :delete-busy="operationPending('delete:'+doc.id)" :can-copy="canClipboardDocument(doc)" @copy="putFileClipboard($event,'copy')" @cut="putFileClipboard($event,'cut')" @history="showFileVersions" @copy-link="copyDocumentLink" :doc="doc" :can-move="canMoveDocument(doc)" @move="startMove" @manage="editDocument" @remove="deleteDocument" :h5-enabled="service.h5_enabled" @h5="$emit('generate-h5',$event)"/>
+                        </template>
+                        <button v-else-if="doc.request_status === 'pending'" type="button" class="ckb-row-action-link" disabled>审批中</button>
+                        <button v-else type="button" class="ckb-row-action-link is-primary-link" :disabled="operationPending('access:' + doc.id)" @click.stop="requestAccess(doc)">{{ doc.request_status === 'rejected' ? '重申' : '申请' }}</button>
+                      </td>
+                    </tr>
+                    </template></template>
+                    <tr v-if="!catalogueLoading && !(mode==='cases' && noteError) && !serviceError && !visibleFolders.length && !libraryRows.length && !visibleUploadTasks.length && !visiblePasteTasks.length"><td colspan="6" class="ckb-table-empty">{{ libraryEmptyMessage }}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <nav v-if="libraryRows.length &amp;&amp; searchMode !== 'content'" class="ckb-pagination" aria-label="资料分页"><span class="ckb-page-range">共 {{ libraryPageRange.total }} 条 · 第 {{ libraryPageRange.start }}–{{ libraryPageRange.end }} 条</span><div><select v-model.number="libraryPageSize" aria-label="每页资料数量"><option :value="20">20 条 / 页</option><option :value="50">50 条 / 页</option><option :value="100">100 条 / 页</option></select><button aria-label="首页资料" title="首页" :disabled="currentLibraryPage <= 1" @click="changeLibraryPage(1)"><i aria-hidden="true" class="fa-solid fa-angles-left"></i></button><button aria-label="上一页资料" :disabled="currentLibraryPage <= 1" @click="changeLibraryPage(currentLibraryPage - 1)"><i aria-hidden="true" class="fa-solid fa-angle-left"></i></button><button v-for="page in libraryPageNumbers" :key="page" :aria-label="'第 ' + page + ' 页资料'" :aria-current="page === currentLibraryPage ? 'page' : undefined" :class="{ active: page === currentLibraryPage }" @click="changeLibraryPage(page)">{{ page }}</button><button aria-label="下一页资料" :disabled="currentLibraryPage >= libraryPageCount" @click="changeLibraryPage(currentLibraryPage + 1)"><i aria-hidden="true" class="fa-solid fa-angle-right"></i></button><button aria-label="末页资料" title="末页" :disabled="currentLibraryPage >= libraryPageCount" @click="changeLibraryPage(libraryPageCount)"><i aria-hidden="true" class="fa-solid fa-angles-right"></i></button><label v-if="libraryPageCount > 5" class="ckb-page-jump">跳至<input v-model="pageJumpInput" type="number" min="1" :max="libraryPageCount" aria-label="跳转到指定页码" @keydown.enter="jumpLibraryPage">页</label><span class="ckb-page-total">{{ currentLibraryPage }} / {{ libraryPageCount }} 页</span></div></nav>
+            </div>
+            <aside v-if="detailDrawerLiveDoc" class="ckb-detail-drawer" aria-label="文件详情与权限面板">
+              <header class="ckb-drawer-bar">
+                <span>文件详情与权限</span>
+                <button type="button" class="ckb-drawer-close" aria-label="关闭详情面板" @click="closeDetailDrawer"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+              </header>
+              <div class="ckb-drawer-body">
+                <div class="ckb-drawer-file-head">
+                  <span class="ckb-file-badge" :style="{ backgroundColor: fileBadgeInfo(detailDrawerLiveDoc).bg }" aria-hidden="true">{{ fileBadgeInfo(detailDrawerLiveDoc).label }}</span>
+                  <div>
+                    <h3 :title="displayDocumentTitle(detailDrawerLiveDoc)">{{ displayDocumentTitle(detailDrawerLiveDoc) }}</h3>
+                    <span>{{ detailDrawerLiveDoc.format || '文件' }} · {{ sizeLabel(detailDrawerLiveDoc.size || 0) }} · V{{ detailDrawerLiveDoc.version || 1 }}</span>
+                  </div>
+                </div>
+                <div class="ckb-drawer-primary-row">
+                  <button v-if="detailDrawerLiveDoc.can_read" type="button" class="ckb-cmd-btn is-primary ckb-drawer-open-btn" @click="openDocument(detailDrawerLiveDoc)">{{ detailDrawerLiveDoc.media_kind ? '播放' : '打开阅读' }}</button>
+                  <button v-if="detailDrawerLiveDoc.can_read && detailDrawerLiveDoc.has_original" type="button" class="ckb-cmd-btn" :disabled="operationPending('download:' + detailDrawerLiveDoc.id)" @click="downloadOriginal(detailDrawerLiveDoc)">下载</button>
+                  <button type="button" class="ckb-cmd-btn ckb-drawer-icon-btn" aria-label="复制文件链接" title="复制文件链接" @click="copyDocumentLink(detailDrawerLiveDoc)"><i class="fa-solid fa-link" aria-hidden="true"></i></button>
+                  <button v-if="detailDrawerLiveDoc.can_read" type="button" class="ckb-cmd-btn ckb-drawer-star-btn" :class="{ 'is-starred': favorites.includes(detailDrawerLiveDoc.id) }" :aria-label="favorites.includes(detailDrawerLiveDoc.id) ? '取消收藏' : '收藏'" :title="favorites.includes(detailDrawerLiveDoc.id) ? '已收藏' : '收藏'" @click="toggleFavorite(detailDrawerLiveDoc.id)"><i :class="favorites.includes(detailDrawerLiveDoc.id) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i></button>
+                </div>
+                <div v-if="detailDrawerLiveDoc.state === 'failed'" class="ckb-drawer-fail-box" role="alert">
+                  <strong><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> 文件处理失败</strong>
+                  <p>{{ detailDrawerLiveDoc.status_message || '处理未成功，可重试处理或重新上传原件。' }}</p>
+                  <div class="ckb-drawer-fail-btns">
+                    <button v-if="detailDrawerLiveDoc.can_manage && detailDrawerLiveDoc.has_original" type="button" class="ckb-cmd-btn is-primary" :disabled="operationPending('retry:'+detailDrawerLiveDoc.id)" @click="retryDocument(detailDrawerLiveDoc)">重试处理</button>
+                    <button v-if="detailDrawerLiveDoc.can_manage && !detailDrawerLiveDoc.note_id" type="button" class="ckb-cmd-btn" @click="startReupload(detailDrawerLiveDoc)">重新上传</button>
+                    <button type="button" class="ckb-cmd-btn" @click="showFailureDetails(detailDrawerLiveDoc)">失败详情</button>
+                  </div>
+                </div>
+                <div class="ckb-drawer-block">
+                  <div class="ckb-drawer-block-title">基本信息</div>
+                  <div class="ckb-drawer-kv"><span>上传人</span><strong>{{ uploaderName(detailDrawerLiveDoc) }}</strong></div>
+                  <div class="ckb-drawer-kv"><span>更新时间</span><span class="ckb-tabular">{{ detailDrawerLiveDoc.date || '—' }}</span></div>
+                  <div class="ckb-drawer-kv"><span>所在位置</span><button v-if="canOpenDocumentDirectory(detailDrawerLiveDoc)" type="button" class="ckb-drawer-link" :title="documentLocationLabel(detailDrawerLiveDoc)" @click="openDocumentDirectory(detailDrawerLiveDoc)">{{ documentLocationLabel(detailDrawerLiveDoc) }}</button><span v-else class="ckb-drawer-trunc" :title="documentLocationLabel(detailDrawerLiveDoc)">{{ documentLocationLabel(detailDrawerLiveDoc) }}</span></div>
+                  <div v-if="itemDepartment(detailDrawerLiveDoc)" class="ckb-drawer-kv"><span>所属部门</span><span>{{ departmentLabel(itemDepartment(detailDrawerLiveDoc)) }}</span></div>
+                  <div class="ckb-drawer-kv"><span>访问权限</span><em :class="['ckb-perm-chip', 'is-' + permissionBadge(detailDrawerLiveDoc).tone]"><i v-if="permissionBadge(detailDrawerLiveDoc).tone === 'secret'" class="fa-solid fa-lock" aria-hidden="true"></i><i v-else-if="permissionBadge(detailDrawerLiveDoc).tone === 'restricted'" class="fa-solid fa-user" aria-hidden="true"></i>{{ permissionBadge(detailDrawerLiveDoc).label }}</em></div>
+                  <div class="ckb-drawer-kv">
+                    <label for="ckb-drawer-review-select">复核状态</label>
+                    <select v-if="detailDrawerLiveDoc.can_manage && !detailDrawerLiveDoc.note_id" id="ckb-drawer-review-select" class="ckb-drawer-select" :disabled="detailDrawerReviewBusy" :value="detailDrawerLiveDoc.review || '待复核'" @change="quickUpdateReview(detailDrawerLiveDoc, $event.target.value)"><option>待复核</option><option>已复核</option><option>参考资料</option></select>
+                    <span v-else>{{ detailDrawerLiveDoc.review || '待复核' }}</span>
+                  </div>
+                  <div class="ckb-drawer-kv"><span>检索状态</span><span :class="['ckb-drawer-index', 'is-' + (detailDrawerLiveDoc.can_read ? detailDrawerLiveDoc.state : 'locked')]">{{ knowledgeState(detailDrawerLiveDoc) }}</span></div>
+                </div>
+                <div class="ckb-drawer-block">
+                  <div class="ckb-drawer-block-head">
+                    <span class="ckb-drawer-block-title">权限成员</span>
+                    <button v-if="detailDrawerLiveDoc.can_manage" type="button" class="ckb-drawer-link" @click="editDocument(detailDrawerLiveDoc)">调整权限</button>
+                  </div>
+                  <div class="ckb-drawer-perm-list">
+                    <div v-if="permissionBadge(detailDrawerLiveDoc).tone === 'internal'" class="ckb-drawer-perm-row"><span>全体内部成员</span><small>可阅读 / 水印下载</small></div>
+                    <div v-else-if="permissionBadge(detailDrawerLiveDoc).tone === 'restricted'" class="ckb-drawer-perm-row"><span>{{ detailDrawerLiveDoc.readers?.length ? detailDrawerLiveDoc.readers.join('、') : '仅创建人与管理员' }}</span><small>指定授权</small></div>
+                    <div v-else class="ckb-drawer-perm-row"><span>仅管理员</span><small>机密级保护</small></div>
+                  </div>
+                </div>
+                <div v-if="detailDrawerLiveDoc.tags?.length" class="ckb-drawer-block">
+                  <div class="ckb-drawer-block-title">标签</div>
+                  <div class="ckb-drawer-tags"><span v-for="tag in detailDrawerLiveDoc.tags" :key="tag"># {{ tag }}</span></div>
+                </div>
+                <div v-if="detailDrawerLiveDoc.description" class="ckb-drawer-block">
+                  <div class="ckb-drawer-block-title">文件说明</div>
+                  <p class="ckb-drawer-desc">{{ detailDrawerLiveDoc.description }}</p>
+                </div>
+              </div>
+              <footer v-if="detailDrawerLiveDoc.can_manage || detailDrawerLiveDoc.can_history" class="ckb-drawer-foot">
+                <button v-if="detailDrawerLiveDoc.can_manage" type="button" class="ckb-drawer-foot-link" @click="editDocument(detailDrawerLiveDoc)">设置</button>
+                <button v-if="detailDrawerLiveDoc.can_history" type="button" class="ckb-drawer-foot-link" @click="showFileVersions(detailDrawerLiveDoc)">历史版本</button>
+                <button v-if="canMoveDocument(detailDrawerLiveDoc)" type="button" class="ckb-drawer-foot-link" @click="startMove(detailDrawerLiveDoc)">移动</button>
+                <button v-if="detailDrawerLiveDoc.can_manage" type="button" class="ckb-drawer-foot-link is-danger" :disabled="operationPending('delete:' + detailDrawerLiveDoc.id)" @click="deleteDocument(detailDrawerLiveDoc)">删除</button>
+              </footer>
+            </aside>
+          </div>
         </div>
       </section>
       <section v-if="mode === 'chat'" id="ckb-chat-panel" class="ckb-chat-layout ckb-view-panel" :class="{'is-generating': busy}" :role="departmentPage ? 'region' : 'tabpanel'" :aria-label="departmentPage ? departmentName + '智能问答' : undefined" :aria-labelledby="departmentPage ? undefined : 'ckb-chat-tab'">
@@ -1651,7 +2757,7 @@ const CompanyKnowledge = {
           </section><div class="ckb-chat-aside-foot">关键结论请核对引用；待复核稿需保留复核说明。</div>
         </aside>
         <div class="ckb-chat-main"><div class="ckb-chat-ambience" aria-hidden="true"><span></span><span></span><span></span></div>
-          <header class="ckb-chat-header"><span><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles"></i><span>{{ chatCollection === 'experience' ? '经验助手' : '知识助手' }}<small>{{ chatCollection === 'experience' ? 'EXPERIENCE COPILOT' : '' }}</small></span></span><div class="ckb-chat-trust"><span class="ckb-live-presence"><b></b>{{ busy ? '正在研究' : '就绪' }}</span><span><i aria-hidden="true" class="fa-solid fa-shield-halved"></i>权限内检索</span><span><i aria-hidden="true" class="fa-solid fa-link"></i>引用可核查</span></div></header>
+          <header class="ckb-chat-header"><span><i aria-hidden="true" class="fa-solid fa-wand-magic-sparkles"></i><span>{{ chatCollection === 'experience' ? '经验助手' : '知识工作台' }}<small>{{ chatCollection === 'experience' ? 'EXPERIENCE COPILOT' : '' }}</small></span></span><div class="ckb-chat-trust"><span class="ckb-live-presence"><b></b>{{ busy ? '正在研究' : '就绪' }}</span><span><i aria-hidden="true" class="fa-solid fa-shield-halved"></i>权限内检索</span><span><i aria-hidden="true" class="fa-solid fa-link"></i>引用可核查</span></div></header>
           <div v-if="memoryStatus || chatError" class="ckb-memory-status" :class="{'ckb-memory-error': chatError}" role="status">{{ chatError || memoryStatus }}</div>
           <p v-if="chatHistoryBusy" class="ckb-memory-status" role="status">正在读取对话内容，请稍候…</p><div ref="chatFeed" :aria-busy="chatHistoryBusy" class="ckb-chat-feed" @scroll.passive="onChatScroll" aria-live="polite" aria-relevant="additions">
             <button v-if="chatHasMore" class="ckb-button ckb-button-outline" :disabled="busy || chatHistoryBusy" @click="loadChatHistory(chatSessionId, true)">加载更早消息</button>
@@ -1684,12 +2790,13 @@ const CompanyKnowledge = {
       </section>
 
 
-      <knowledge-note-editor v-if="noteEditorId" :key="noteEditorId" :note-id="noteEditorId" :fetch-api="apiFetch" :username="service.username" @close="noteEditorId=''; loadNotes()" @changed="noteChanged" @delete="deleteRichNote($event)"/>
+      <knowledge-note-editor v-if="noteEditorId" :key="noteEditorId" :note-id="noteEditorId" :fetch-api="apiFetch" :username="service.username" :projects="projectDirectories.filter(p => caseCategories.includes(p.category) && p.can_manage)" @close="noteEditorId=''; loadNotes()" @changed="noteChanged" @delete="deleteRichNote($event)"/>
       <el-dialog v-model="recycleOpen" title="回收站 · 保留 10 天" width="min(760px, 94vw)" class="ckb-dialog ckb-recycle-dialog" append-to-body>
         <p>删除的文件、笔记、非空目录和项目保留 10 天。恢复目录或项目会一同恢复该次删除的内容与目录结构；到期后自动清理本地原件。OSS 历史备份按恢复点策略另行到期。</p>
+        <form class="ckb-modal-search" @submit.prevent="openRecycle(1)"><input v-model="recycleQuery" maxlength="100" aria-label="搜索回收站记录" placeholder="按名称搜索回收站…"><button type="submit" class="ckb-button ckb-button-outline" :disabled="recycleLoading">搜索</button><button v-if="recycleQuery" type="button" class="ckb-button" @click="recycleQuery=''; openRecycle(1)">清空</button></form>
         <p v-if="recycleError" role="alert" class="ckb-service-error">{{recycleError}} <button @click="openRecycle(recyclePage)">重试</button></p>
         <p v-if="recycleLoading" role="status">正在加载回收站…</p>
-        <div v-else><p v-if="!recycleError && !recycleItems.length">回收站为空。</p><div v-for="item in recycleItems" :key="item.id" class="ckb-recycle-row"><div><strong>{{item.title}}</strong><small>{{({document:'文件',project:'项目',note:'笔记',folder:'目录'})[item.kind]}} · 删除于 {{new Date(item.deleted_at).toLocaleString('zh-CN')}} · {{new Date(item.purge_after).toLocaleString('zh-CN')}} 到期</small></div><button class="ckb-button ckb-button-outline" :disabled="!!recycleBusy || !item.can_restore" @click="restoreRecycle(item)">{{recycleBusy===item.id?'恢复中…':item.can_restore?'恢复':'已到期，等待清理'}}</button></div></div>
+        <div v-else><p v-if="!recycleError && !recycleItems.length">{{ recycleQuery ? '没有匹配的回收站记录。' : '回收站为空。' }}</p><div v-for="item in recycleItems" :key="item.id" class="ckb-recycle-row"><div><strong>{{item.title}}</strong><small>{{({document:'文件',project:'项目',note:'笔记',folder:'目录'})[item.kind]}} · 删除于 {{new Date(item.deleted_at).toLocaleString('zh-CN')}} · {{new Date(item.purge_after).toLocaleString('zh-CN')}} 到期</small></div><div class="ckb-recycle-actions"><button class="ckb-button ckb-button-outline" :disabled="!!recycleBusy || !item.can_restore" @click="restoreRecycle(item)">{{recycleBusy===item.id?'处理中…':item.can_restore?'恢复':'已到期'}}</button><button v-if="recycleCanPurge" class="ckb-button ckb-button-outline ckb-delete-button" :disabled="!!recycleBusy" @click="purgeRecycle(item)">彻底删除</button></div></div></div>
         <template #footer><button class="ckb-button" :disabled="recycleLoading || recyclePage<=1" @click="openRecycle(recyclePage-1)">上一页</button><span>{{recyclePage}} / {{Math.max(1,Math.ceil(recycleTotal/50))}}</span><button class="ckb-button" :disabled="recycleLoading || recyclePage*50>=recycleTotal" @click="openRecycle(recyclePage+1)">下一页</button><button class="ckb-button ckb-button-primary" @click="recycleOpen=false">关闭</button></template>
       </el-dialog>
       <el-dialog modal-class="ckb-glass-overlay" v-model="projectEditorOpen" :title="editingProject ? '项目设置' : '创建项目'" width="880px" class="ckb-dialog ckb-project-dialog ckb-reveal-dialog" append-to-body :close-on-click-modal="!projectSaving"><knowledge-glass-surface/><div class="ckb-project-editor"><aside><knowledge-folder-artwork/><span>{{ projectEditorIsCase ? 'EXPERIENCE ARCHIVE' : 'PROJECT ARCHIVE' }}</span><h3>{{ projectForm.name || '每个项目，都有自己的空间。' }}</h3><p>{{ projectEditorIsCase ? '留存项目经验、案例复盘与方法，让下一次研究少走弯路。' : '先记录背景，再让文件、录音与视频各得其所。' }}</p><div><span>01 / 创建空目录</span><span>02 / 组织子目录</span><span>03 / 归档与研究</span></div></aside><form class="ckb-form-grid" @submit.prevent="saveProjectDirectory"><div class="ckb-attribution ckb-form-wide"><span><i aria-hidden="true" class="fa-solid fa-user-shield"></i>{{ editingProject ? '创建人：' + (editingProject.created_by || '历史未采集') : '创建人将自动记录为当前登录账号' }}</span><small>{{ editingProject ? '最后修改：' + (editingProject.modified_by || '历史未采集') : '项目修改会保存操作人和前后内容' }}</small><button v-if="editingProject" type="button" @click="openAudit({project_id: editingProject.id})">项目操作记录 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button></div><p v-if="projectError" class="ckb-service-error ckb-form-wide" role="alert">{{ projectError }}</p><label class="ckb-form-wide">项目名称<input v-model="projectForm.name" aria-label="项目名称" maxlength="200" placeholder="例如：AI Agent 行业研究" autofocus></label><label v-if="!projectEditorIsCase" class="ckb-form-wide">所属部门／栏目<output v-if="projectCreationDepartment" aria-label="项目所属部门／栏目">{{departmentLabel(projectCreationDepartment)}}</output><select v-else v-model="projectForm.department" aria-label="项目所属部门／栏目"><option value="">{{editingProject?'待归类':'请选择所属部门／栏目'}}</option><option v-for="item in departmentOptions" :key="item.id" :value="item.id">{{item.label}}</option></select><small>{{projectCreationDepartment ? '从'+departmentLabel(projectCreationDepartment)+'创建，所属部门固定。' : '目录和文件自动继承，阅读权限保持原设置。'}}</small></label><label>行业<input v-model="projectForm.industry" aria-label="项目行业" maxlength="100" placeholder="例如：人工智能"></label><label>项目分类<select v-model="projectForm.category" aria-label="项目分类"><option v-for="category in projectCategoryOptions" :key="category">{{ category }}</option></select><small>{{ projectEditorIsCase ? '案例库分类 · 沉淀可复用经验' : '资料库分类 · 归集研究原始资料与成果' }}</small></label><label>复核状态<select v-model="projectForm.review" aria-label="项目复核状态"><option>待复核</option><option>已复核</option><option>参考资料</option></select></label><label v-if="!projectEditorIsCase">保密等级<select v-model="projectForm.confidentiality" aria-label="项目保密等级" @change="projectForm.confidentiality !== 'internal' && (projectForm.visibility = 'restricted')"><option value="internal">内部</option><option v-if="service.is_admin" value="secret">机密</option></select></label><label v-if="!projectEditorIsCase && projectForm.confidentiality === 'internal'" class="ckb-project-restrict ckb-form-wide"><input type="checkbox" :checked="projectForm.visibility === 'restricted'" @change="projectForm.visibility = $event.target.checked ? 'restricted' : 'members'">项目单独授权</label><label v-if="!projectEditorIsCase && projectForm.visibility === 'restricted' && projectForm.confidentiality === 'internal'" class="ckb-form-wide">指定成员<input v-model="projectForm.readersText" aria-label="项目指定成员" placeholder="多个登录账号用逗号分隔"></label><label class="ckb-form-wide">项目标签<input v-model="projectForm.tagsText" aria-label="项目标签" maxlength="1000" placeholder="行业背景，市场进入，访谈方法"><small>文件自动继承，上传时无需重复填写。</small></label><label class="ckb-form-wide">项目说明<textarea v-model="projectForm.description" aria-label="项目说明" maxlength="10000" rows="3" placeholder="记录项目目标、背景与适用范围。"></textarea></label><button type="submit" hidden></button></form></div><template #footer><button v-if="editingProject?.can_manage" class="ckb-button ckb-project-delete" :disabled="projectSaving" @click="deleteProjectDirectory"><i class="fa-solid fa-trash-can" aria-hidden="true"></i>删除项目</button><button class="ckb-button ckb-button-outline" :disabled="projectSaving" @click="projectEditorOpen = false">取消</button><button class="ckb-button ckb-button-primary" :disabled="projectSaving || !projectForm.name?.trim()" @click="saveProjectDirectory">{{ projectSaving ? '保存中…' : editingProject ? '保存项目设置' : '创建空项目' }}</button></template></el-dialog>
