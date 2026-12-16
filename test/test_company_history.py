@@ -351,3 +351,180 @@ def test_checked_third_chapter_survives_batch_editor_and_is_not_padded(monkeypat
     third=result.split('## 3.')[1].split('## 4.')[0]
     assert '历史沿革与成长质量' in third and '2019' in third and 'FFFFFFFFFFFF' not in third
     assert '本章引用证据' not in third and '无历史瑕疵' not in third
+def test_growth_reuses_complete_confirmed_annual_table_only():
+    from report_agents.company_history import METRICS, add_verified_annual_growth
+
+    target='海岳设备有限公司'
+    numbers=[('120,000,000','90,000,000'),('-5,000,000','10,000,000'),('25,000,000','21,000,000')]
+    base={'entity':target,'period_kind':'annual','statistical_scope':'issuer_main_accounting_table',
+          'cutoff':'2025-12-31','currency':'人民币','unit':'元','source_url':'https://example.test/annual',
+          'evidence_ids':['E-0123456789AB']}
+    rows=[{**base,'metric':metric,'value':value,'previous_value':previous,
+           'evidence_quote':f'{metric} {value} {previous}'} for metric,(value,previous) in zip(METRICS,numbers)]
+    text='\n'.join(r['evidence_quote'] for r in rows)
+    admitted=[{'text':text,'decision':{'status':'use','chapter':6},
+               'provenance':[{'source_title':target+'2025年年度报告','original_offset':72,'native_quote':text}]}]
+    body='## 3. 历史沿革与成长质量\n\n### 同口径成长质量核对\n\n已确认的原正文。\n\n### 本章小结\n\n保留小结。'
+    assessment={'financial_observations':rows}
+    new=add_verified_annual_growth(body,assessment,admitted,target)
+    assert '营业收入为1.20亿元，归母净亏损为5,000,000元，经营活动现金流量净额为25,000,000元。' in new
+    assert '[E-0123456789AB]' in new and new.endswith('已确认的原正文。\n\n### 本章小结\n\n保留小结。')
+    assert add_verified_annual_growth(new,assessment,admitted,target)==new
+    existing=body.replace('已确认的原正文。','2025年营业收入为1.20亿元、归母净亏损5,000,000元、经营现金流25,000,000元。')
+    assert add_verified_annual_growth(existing,assessment,admitted,target)==existing
+    assert add_verified_annual_growth(body,assessment,[{**admitted[0],'provenance':[]}],target)==body
+    assert add_verified_annual_growth(body,{'financial_observations':rows[:2]},admitted,target)==body
+    conflicting={**rows[0],'value':'90,000,000','source_url':'https://example.test/conflict'}
+    assert add_verified_annual_growth(body,{'financial_observations':[*rows,conflicting]},admitted,target)==body
+
+
+def test_prospectus_audited_figures_keep_the_consolidation_changes_visible():
+    from report_agents.company_growth_review import align_growth_disclosures
+    from report_agents.company_source_review import evidence_id
+
+    name='样本软件股份有限公司'
+    title='2025年度第一期科技创新债券募集说明书'
+    statement='安永华明会计师事务所已对发行人{}年的资产负债表、利润表及现金流量表进行了审计，并出具了标准无保留的审计意见。'
+    disclosures=''.join(f'{year}年度，公司未发生会计政策变更。{year}年度，公司未发生会计估计变更。'
+                        for year in range(2022,2025))
+    final_audit=statement.format(2024).split('利润表',1)
+    pages={
+        1:name+title+'发行人'+name+'二〇二五年八月',
+        82:'近三年财务报告审计情况'+statement.format(2022)+statement.format(2023)+final_audit[0],
+        83:name+title+'83利润表'+final_audit[1]+disclosures+'财务报表合并范围及变动情况',
+        84:'发行人于2022年处置子公司。',
+    }
+    source={'title':title,'url':'https://notice.10jqka.com.cn/api/pdf/example.pdf','content':pages[1],
+            'source_metadata':{'document_pages':[{'page':page,'text':text} for page,text in pages.items()]}}
+    old=('事务所对2022-2024年财务报表均出具标准无保留审计意见，且期间未发生会计政策或重要会计估计变更，'
+         '保证了数据口径的一致性。')
+    revised=align_growth_disclosures(old,name,[source],'2025-09-01',indexed_ids={evidence_id(source)})
+    assert '跨年比较还需考虑合并范围变动及其影响' in revised
+    assert '募集说明书 PDF 第 83、84 页' in revised
+    assert align_growth_disclosures(revised,name,[source],'2025-09-01')==revised
+    assert align_growth_disclosures(old,name,[source],'2025-07-31')==old
+    assert align_growth_disclosures(old,name,[source],'2025-09-01',indexed_ids=set())==old
+
+
+def test_growth_joins_annual_originals_only_when_filing_years_overlap_cleanly():
+    from report_agents.company_history import (METRICS,comparable_annual_history_years,
+                                               supplement_comparable_annual_history)
+    from report_agents.company_source_review import evidence_id
+
+    target='青禾科技股份有限公司'
+    def filing(year,values):
+        cover=f'{target}{year}年年度报告'
+        grid=[['主要会计数据',f'{year}年',f'{year-1}年','本期比上年同期增减（%）',f'{year-2}年']]
+        for metric,(current,prior,third) in zip(METRICS,values):
+            yoy=f'{(current/prior-1)*100:.2f}' if prior>0 else '不适用'
+            grid.append([metric,str(current),str(prior),yoy,str(third)])
+        table='主要会计数据\n单位：元 币种：人民币\n'+'\n'.join(' '.join(row) for row in grid)
+        pages=[{'page':1,'text':cover},{'page':7,'text':table,'tables':[grid]},
+               {'page':90,'text':f'合并资产负债表\n{year}年12月31日\n单位：元 币种：人民币'}]
+        return {'title':cover,'url':f'https://static.cninfo.com.cn/finalpage/{year+1}-04-18/report.pdf',
+                'content':'\n'.join(p['text'] for p in pages),'source_metadata':{'document_pages':pages}}
+
+    old=filing(2024,[(100,90,81),(-20,-11,10),(-3,5,6)])
+    new=filing(2025,[(105,100,90),(-12,-20,-11),(8,-3,5)])
+    ids={evidence_id(old),evidence_id(new)}
+    body='## 3. 历史\n\n### 同口径成长质量核对\n\n2026年前三季度另列。'
+    report=supplement_comparable_annual_history(body,target,[new,old],ids,'2026-12-03')
+    assert '| 2022年 | 81 | 10 | 6 |' in report and '| 2025年 | 105 | -12 | 8 |' in report
+    assert f'PDF 第 7 页 [{evidence_id(new)}]' in report
+    assert report.endswith('2026年前三季度另列。')
+    assert supplement_comparable_annual_history(report,target,[new,old],ids,'2026-12-03')==report
+    assert supplement_comparable_annual_history(body,target,[new,old],ids,'2026-03-01')==body
+    conflicting=filing(2025,[(105,99,90),(-12,-20,-11),(8,-3,5)])
+    assert supplement_comparable_annual_history(body,target,[conflicting,old],ids,'2026-12-03')==body
+
+    assert comparable_annual_history_years(report,target,[new,old],'2026-12-03')==(2022,2023,2024,2025)
+    assert not comparable_annual_history_years(report.replace('| 81 |','| 82 |'),target,[new,old],'2026-12-03')
+    assert not comparable_annual_history_years(report,target,[new,old],'2026-03-01')
+
+
+def test_historical_risk_projection_keeps_chapter_four_match_after_chapter_three(monkeypatch):
+    import re
+    from report_agents import company_historical_risks as risks
+
+    target = "远帆物流有限公司"
+    monkeypatch.setattr(risks, "_ANNUAL_RECAP", re.compile(
+        r"(?P<year>2024)年商誉为(?P<goodwill>1,000)元。"))
+    monkeypatch.setattr(risks, "_GOVERNANCE_MEETING", re.compile(
+        r"(?P<company>远帆物流有限公司)股东大会。"))
+    monkeypatch.setattr(risks, "_annual_risk_evidence",
+        lambda *_: ("E-AAAAAAAAAAAA", 43, 52, 80, 143, 120000))
+    monkeypatch.setattr(risks, "_control_opinion",
+        lambda *_: ("E-BBBBBBBBBBBB", "2025-04-18", "中正会计师事务所", 2, 3))
+
+    def replace_meeting(match, expected_target, _):
+        assert match["company"] == expected_target
+        return "股东大会记录已核对。"
+
+    monkeypatch.setattr(risks, "_governance_meeting_replacement", replace_meeting)
+    reports = {3: "2024年商誉为1,000元。此外，其他应收款中包含应收政府补助款12万元，回收进度需关注。",
+               4: "远帆物流有限公司股东大会。"}
+    rewritten = risks.project_historical_risk_evidence(reports, target, [])
+    assert "PDF 第 52 页" in rewritten[3]
+    assert rewritten[4] == "股东大会记录已核对。"
+
+
+def test_goodwill_comparison_requires_same_consolidated_periods_and_originals():
+    from report_agents.company_historical_risks import goodwill_comparison_is_verified, project_historical_risk_evidence
+    from report_agents.company_source_review import evidence_id
+
+    target='远帆股份有限公司'
+
+    def report(kind, published, period, prior, values, extra=()):
+        title=target+kind
+        header=f'合并资产负债表{period}编制单位：{target}单位：元币种：人民币项目附注{period}{prior}'
+        pages=[(1,title),(10,header),(11,f'商誉 七、27 {values}'),*extra]
+        return {'title':title,'content':title,'url':f'https://static.cninfo.com.cn/finalpage/{published}/1220000001.PDF',
+                'source_metadata':{'document_pages':[{'page':n,'text':body} for n,body in pages]}}
+
+    note=('(2).商誉减值准备√适用□不适用单位：元币种：人民币被投资单位名称或形成商誉的事项'
+          '期初余额本期增加本期减少期末余额计提处置接受投资企业合计60,000 10,000 20,000 50,000 (3)')
+    annual=report('2025年年度报告','2026-04-18','2025年12月31日','2024年12月31日','490,000 500,000',[(16,note)])
+    interim=report('2026年半年度报告','2026-08-22','2026年6月30日','2025年12月31日','490,000 490,000')
+    originals=[annual,interim]
+    ids={evidence_id(source) for source in originals}
+    old=('截至2024年12月31日，合并报表商誉账面价值为人民币500,000元。'
+         '年报关键审计事项指出，减值测试涉及管理层对相关资产组未来现金流量和折现率的估计'
+         '（PDF 第 80 页）。[E-AAAAAAAAAAAA]')
+    written=project_historical_risk_evidence({3:old},target,originals,'2026-12-03',indexed_ids=ids)[3]
+    assert '| 2026年6月末 | 490,000 |' in written
+    assert '商誉净额减少10,000元' in written
+    assert goodwill_comparison_is_verified(written,target,originals,'2026-12-03',indexed_ids=ids)
+    assert not goodwill_comparison_is_verified(
+        written.replace('| 2026年6月末 | 490,000 |','| 2026年6月末 | 490,001 |'),
+        target,originals,'2026-12-03',indexed_ids=ids)
+    assert project_historical_risk_evidence({3:written},target,originals,'2026-12-03',indexed_ids=ids)[3]==written
+    assert project_historical_risk_evidence({3:old},target,originals,'2026-08-01',indexed_ids=ids)[3]==old
+    header=interim['source_metadata']['document_pages'][1]
+    header['text']=header['text'].replace('合并资产负债表','母公司资产负债表')
+    assert project_historical_risk_evidence({3:old},target,originals,'2026-12-03',indexed_ids=ids)[3]==old
+
+
+def test_personnel_summary_reuse_requires_the_exact_paragraph_and_original_heading():
+    from report_agents.company_historical_risks import verified_personnel_penalty_summary
+    from report_agents.company_source_review import evidence_id
+
+    target='远帆股份有限公司'
+    heading='四、董事、监事和高级管理人员的情况'
+    penalty='（五）近三年受证券监管机构处罚的情况说明 □适用 √不适用'
+    source={'title':target+'2024年年度报告','url':'https://static.cninfo.com.cn/finalpage/2025-03-29/1220000001.PDF',
+            'content':target+'2024年年度报告',
+            'source_metadata':{'document_pages':[
+                {'page':1,'text':target+'2024年年度报告'},
+                {'page':35,'text':heading},
+                {'page':43,'text':penalty},
+            ]}}
+    sid=evidence_id(source)
+    finding={'text':'全年营业收入90亿元。此外，2024年年度报告明确说明近三年受证券监管机构处罚的情况为“不适用”。',
+             'evidence_ids':[sid]}
+    report=('2024年年报在“董事、监事和高级管理人员的情况”下，将“近三年受证券监管机构处罚的情况说明”勾选为不适用'
+            f'（PDF 第 35、43 页）。[{sid}]\n\n'
+            f'全年营业收入90亿元。人员监管披露的适用范围见本章“历史遗留事项与核验边界”。[{sid}]')
+    assert verified_personnel_penalty_summary(report,finding,target,[source],{sid},'2026-12-03')
+    assert not verified_personnel_penalty_summary(report.replace('90亿元','91亿元'),finding,target,[source],{sid},'2026-12-03')
+    source['source_metadata']['document_pages'][1]['text']='四、公司治理概览'
+    assert not verified_personnel_penalty_summary(report,finding,target,[source],{sid},'2026-12-03')

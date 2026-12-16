@@ -61,3 +61,19 @@ def test_recorded_annual_goodwill_loss_keeps_currency_unit_and_separates_carryin
     assert not goodwill_impairment_rows([{'page':22,'text':audit()},{**pages[1],'page':24}],TARGET,BASE)
     pages[1]['text']=pages[1]['text'].replace('錄得','可能錄得')
     assert not goodwill_impairment_rows(pages,TARGET,BASE)
+
+
+
+def test_standalone_audit_board_addressee_binds_alias_and_period():
+    from report_agents.company_audit_disclosures import standalone_control_rows
+
+    target='青禾科技股份有限公司'
+    cover={'page':1,'text':f'{target}\n2024年度内部控制审计报告'}
+    text=(f'{target}董事会：按照相关规定，我们审计了{target}（以下简称青禾科技公司）'
+          '2024年12月31日财务报告内部控制的有效性。'
+          '四、财务报告内部控制审计意见'
+          '我们认为，青禾科技公司于2024年12月31日在所有重大方面保持了有效的财务报告内部控制。')
+    opinion,=standalone_control_rows([cover,{'page':2,'text':text}],target,{})
+    assert (opinion['cutoff'],opinion['state'],opinion['page'])==('2024-12-31','effective',2)
+    assert not standalone_control_rows([cover,{'page':2,'text':text.replace('于2024','于2025')}],target,{})
+    assert not standalone_control_rows([cover,{'page':2,'text':text.replace('青禾科技公司于','其他公司于')}],target,{})

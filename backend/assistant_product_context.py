@@ -4,13 +4,18 @@ from pathlib import Path
 import re
 
 
-def loaded_release():
+RELEASE_MANIFEST = Path(__file__).resolve().parents[1] / 'release-manifest.json'
+
+
+def loaded_release(*, full=False):
     try:
-        manifest = json.loads((Path(__file__).resolve().parents[1] / 'release-manifest.json').read_text())
-        commit = manifest.get('commit', '')
-        return commit[:12] if re.fullmatch('[a-f0-9]{40}', commit) else ''
-    except (OSError, ValueError, TypeError):
+        manifest = json.loads(RELEASE_MANIFEST.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
         return ''
+    commit = manifest.get('commit') if isinstance(manifest, dict) else None
+    if not isinstance(commit, str) or not re.fullmatch('[a-f0-9]{40}', commit):
+        return ''
+    return commit if full else commit[:12]
 
 
 LOADED_RELEASE = loaded_release()

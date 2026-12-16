@@ -7,6 +7,8 @@ import re
 import shutil
 import threading
 import time
+import unicodedata
+from contextlib import nullcontext
 from uuid import uuid4
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,10 +20,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from project_stages import workflow_stage
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, defer, object_session
 
 from auth import get_current_user, get_db
+from company_flow_state import CHECKPOINT_SCOPE_STOP, CompanyFlowLimit, company_checkpoint_as_of_date, paused_company_balance_token
 from database import SessionLocal
 from document_loader import DocumentLoader
 from models import ResearchArtifact, ResearchProject, ResearchSource, User
@@ -69,8 +72,11 @@ UPLOAD_DIR = BASE_DIR / "data" / "research_uploads"
 loader = DocumentLoader()
 RUNNING_PROJECT_IDS: set[int] = set()
 RUNNING_PROJECT_OWNERS: dict[int, int | None] = {}
+RUNNING_PROJECT_DB_LOCKS = {}
+RESEARCH_RUN_LOCK_NAMESPACE = 2026121101
 PAUSE_REQUESTED_PROJECT_IDS: set[int] = set()
 RUNNING_PROJECT_LOCK = threading.Lock()
+SQLITE_TRACE_WRITE_LOCK = threading.Lock()
 RUNNING_PROJECT_EVENTS: dict[int, list[dict]] = {}
 RUNNING_PROJECT_SUBSCRIBERS: dict[int, list[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]] = {}
 RUNNING_EVENT_BUFFER_LIMIT = 500
@@ -125,12 +131,23 @@ def recover_stale_research_projects() -> int:
             .filter(ResearchProject.status.in_(active_statuses))
             .all()
         )
+        recovered = 0
+        postgres = db.get_bind().dialect.name == 'postgresql'
         for project in stale:
+            if postgres:
+                acquired = db.execute(text('SELECT pg_try_advisory_xact_lock(:scope, :project)'),
+                    {'scope': RESEARCH_RUN_LOCK_NAMESPACE, 'project': project.id}).scalar_one()
+                if not acquired:
+                    continue
+                # A workflow could have completed after the initial scan.
+                db.refresh(project)
+                if project.status not in active_statuses:
+                    continue
             project.status = "paused"
             project.updated_at = datetime.utcnow()
-        if stale:
-            db.commit()
-        return len(stale)
+            recovered += 1
+        db.commit()
+        return recovered
     except Exception:
         db.rollback()
         return 0
@@ -138,7 +155,11 @@ def recover_stale_research_projects() -> int:
         db.close()
 
 
-def _mark_project_running(project_id: int, user_id: int | None = None) -> bool:
+class ProjectRunningElsewhere(HTTPException):
+    pass
+
+
+def _mark_project_running(project_id: int, user_id: int | None = None, bind=None) -> bool:
     with RUNNING_PROJECT_LOCK:
         if project_id in RUNNING_PROJECT_IDS:
             return False
@@ -147,6 +168,25 @@ def _mark_project_running(project_id: int, user_id: int | None = None) -> bool:
         if (len(RUNNING_PROJECT_IDS) >= maximum or (user_id is not None and
                 sum(RUNNING_PROJECT_OWNERS.get(pid) == user_id for pid in RUNNING_PROJECT_IDS) >= per_user)):
             raise HTTPException(429, '研究任务名额已占用，请等待现有任务完成后再试', headers={'Retry-After': '30'})
+        if bind is not None and bind.dialect.name == 'postgresql':
+            # The same database session owns the lock until worker cleanup.
+            # Commit and rollback inside the workflow do not release it.
+            try:
+                connection = getattr(bind, 'engine', bind).connect()
+            except Exception:
+                raise HTTPException(503, '暂时无法确认项目运行状态，本次未启动') from None
+            try:
+                acquired = connection.execute(text('SELECT pg_try_advisory_lock(:scope, :project)'),
+                    {'scope': RESEARCH_RUN_LOCK_NAMESPACE, 'project': project_id}).scalar_one()
+                connection.rollback()
+            except Exception:
+                connection.invalidate()
+                connection.close()
+                raise HTTPException(503, '暂时无法确认项目运行状态，本次未启动') from None
+            if not acquired:
+                connection.close()
+                raise ProjectRunningElsewhere(409, '该项目已在另一后端进程运行，请刷新任务进度')
+            RUNNING_PROJECT_DB_LOCKS[project_id] = connection
         RUNNING_PROJECT_IDS.add(project_id)
         RUNNING_PROJECT_OWNERS[project_id] = user_id
         PAUSE_REQUESTED_PROJECT_IDS.discard(project_id)
@@ -158,11 +198,39 @@ def _unmark_project_running(project_id: int) -> None:
     with RUNNING_PROJECT_LOCK:
         RUNNING_PROJECT_IDS.discard(project_id)
         RUNNING_PROJECT_OWNERS.pop(project_id, None)
+        connection = RUNNING_PROJECT_DB_LOCKS.pop(project_id, None)
+        if connection is not None:
+            try:
+                connection.execute(text('SELECT pg_advisory_unlock(:scope, :project)'),
+                    {'scope': RESEARCH_RUN_LOCK_NAMESPACE, 'project': project_id})
+            except Exception:
+                # Drop the physical session before returning it to the pool.
+                connection.invalidate()
+            finally:
+                connection.close()
 
 
 def _is_project_running(project_id: int) -> bool:
     with RUNNING_PROJECT_LOCK:
         return project_id in RUNNING_PROJECT_IDS
+
+
+def _visible_running_projects(project_ids, db):
+    """Return owned/visible projects running here or under another worker's lease."""
+    requested=set(project_ids)
+    with RUNNING_PROJECT_LOCK:
+        local=requested.intersection(RUNNING_PROJECT_IDS)
+    pending=requested-local
+    if not pending or db is None or db.get_bind().dialect.name!='postgresql':
+        return local
+    remote=db.execute(text("""
+        SELECT CAST(objid AS bigint)
+        FROM pg_locks
+        WHERE locktype='advisory' AND mode='ExclusiveLock' AND granted AND objsubid=2
+          AND classid=CAST(:scope AS oid)
+          AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+    """), {'scope': RESEARCH_RUN_LOCK_NAMESPACE}).scalars()
+    return local | pending.intersection(remote)
 
 
 def _is_pause_requested(project_id: int) -> bool:
@@ -181,9 +249,12 @@ async def pause_research_project(
         if project.status == "paused":
             return {"status": "paused", "message": "任务已经暂停"}
         raise HTTPException(status_code=409, detail="当前任务状态不支持暂停")
+    running_here = _is_project_running(project_id)
+    if not running_here and project_id in _visible_running_projects((project_id,), db):
+        raise HTTPException(409, '任务仍在另一后端进程运行，当前连接未提交暂停')
     with RUNNING_PROJECT_LOCK:
         PAUSE_REQUESTED_PROJECT_IDS.add(project_id)
-    project.status = "pausing" if _is_project_running(project_id) else "paused"
+    project.status = "pausing" if running_here else "paused"
     project.updated_at = datetime.utcnow()
     db.commit()
     return {"status": project.status, "message": "已提交暂停请求；当前外部请求完成后将在安全检查点暂停"}
@@ -222,7 +293,7 @@ def _unsubscribe_running_project(project_id: int, queue: asyncio.Queue) -> None:
 
 
 def _locked_run_intake(request: ResearchRunRequest, target_type: str = "") -> dict:
-    effective_type = request.target_type or target_type
+    effective_type = 'company' if target_type=='company' else request.target_type or target_type
     from company_chapters import VERSION, normalize_selection
     if effective_type == 'company':
         if request.company_template_version and request.company_template_version != VERSION:
@@ -483,11 +554,12 @@ def _delete_local_upload(path_value: str | None, project_id: int) -> None:
         pass
 
 
-def _project_response(project: ResearchProject, *, intake_metadata=None) -> ResearchProjectResponse:
+def _project_response(project: ResearchProject, *, intake_metadata=None, running=None) -> ResearchProjectResponse:
     from personal_home import project_state
-    running = _is_project_running(project.id)
+    session = object_session(project) if isinstance(project, ResearchProject) else None
+    if running is None:
+        running = project.id in _visible_running_projects((project.id,), session)
     if intake_metadata is None:
-        session = object_session(project) if isinstance(project, ResearchProject) else None
         if session is not None:
             row = session.query(ResearchArtifact.artifact_metadata).filter(
                 ResearchArtifact.project_id == project.id, ResearchArtifact.artifact_type == 'project_intake'
@@ -785,6 +857,32 @@ def _is_report_trace_demo_question(question: str) -> bool:
 def _save_workflow_trace(db: Session, project: ResearchProject, events: list[dict]) -> None:
     if not events:
         return
+    # SQLite ignores SELECT FOR UPDATE. Serialize its local trace writers so
+    # an SSE snapshot cannot race a worker's final trace file replacement.
+    lock = SQLITE_TRACE_WRITE_LOCK if db.get_bind().dialect.name == 'sqlite' else nullcontext()
+    with lock:
+        _write_workflow_trace(db, project, events)
+
+
+def _save_paused_workflow(db: Session, project: ResearchProject, exc: Exception, events: list[dict],
+                          previous_intake: dict | None = None) -> None:
+    project.status = "paused"
+    project.updated_at = datetime.utcnow()
+    if project.target_type == 'company':
+        from research_recovery import company_pause_trace_event
+
+        pause = company_pause_trace_event(exc) or {
+            'type': 'trace_step', 'stage': 'workflow', 'agent': 'workflow',
+            'label': '公司报告暂停', 'status': 'paused', 'timestamp': project.updated_at.isoformat(),
+        }
+        events = [*events, pause]
+    _save_workflow_trace(db, project, events)
+    if isinstance(exc, CompanyFlowLimit) and str(exc) == CHECKPOINT_SCOPE_STOP and previous_intake:
+        _save_project_intake(db, project, previous_intake)
+    db.commit()
+
+
+def _write_workflow_trace(db: Session, project: ResearchProject, events: list[dict]) -> None:
     industry_trace_metadata = {}
     if project.target_type == "industry":
         from industry_research import trace_snapshot
@@ -945,18 +1043,37 @@ def _workflow_failure_trace_event(exc: Exception) -> dict:
 
 def _save_project_intake(db: Session, project: ResearchProject, metadata: dict | None) -> None:
     intake = dict(metadata or {})
-    saved_proposal_inputs = _project_intake(project)
-    for key in ('client_requirements', 'proposal_review_notes'):
-        if key not in intake and key in saved_proposal_inputs:
-            intake[key] = saved_proposal_inputs[key]
+    saved = _project_intake(project)
+    preserved = ('client_requirements', 'proposal_review_notes')
+    for key in preserved:
+        if key not in intake and key in saved:
+            intake[key] = saved[key]
+    if project.target_type == 'company':
+        identity = ('company_name', 'official_identifier')
+        creation = saved.get('_company_creation_request')
+        if creation:
+            intake.update(company_name=project.target_name, official_identifier=creation['credit_code'])
+            intake['_company_creation_request'] = creation
+        else:
+            for key in identity:
+                if not str(intake.get(key) or '').strip() and saved.get(key):
+                    intake[key] = saved[key]
+        requested_cutoff=str(intake.get('as_of_date') or '').strip()
+        saved_cutoff=str(saved.get('as_of_date') or '').strip()
+        continuing=project.status in {'paused','running'} or bool(creation)
+        cutoff=saved_cutoff if continuing else requested_cutoff or saved_cutoff
+        if not cutoff and (saved or continuing):
+            cutoff=company_checkpoint_as_of_date(
+                research_store,project.id,project.target_name,str(intake.get('official_identifier') or '').strip())
+        intake['as_of_date']=cutoff or requested_cutoff or datetime.now().date().isoformat()
+        preserved += (*identity,'as_of_date')
     if isinstance(metadata, dict):
-        metadata.update({key: intake[key] for key in ('client_requirements', 'proposal_review_notes') if key in intake})
+        metadata.update({key: intake[key] for key in preserved if key in intake})
     if project.target_type == "person":
-        intake = {**_project_intake(project), **intake}
+        intake = {**saved, **intake}
         if isinstance(metadata, dict):
             metadata.update(intake)
     if project.target_type == "industry":
-        saved = _project_intake(project)
         intake = {**saved, **intake}
         raw = {**saved, **intake}
         if not raw.get("industry_scope"):
@@ -1439,6 +1556,10 @@ def _refresh_failed_upload_ocr(db: Session, project: ResearchProject) -> dict[st
         if ((UPLOAD_DIR / str(project.id)).resolve() not in local_path.resolve().parents
                 or not local_path.is_file() or local_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}):
             continue
+        if project.target_type == 'company' and paused_company_balance_token(research_store, project.id):
+            # The chapter workflow owns recharge confirmation. Do not send an
+            # OCR request while the company checkpoint still records that stop.
+            return {}
         try:
             text = _ocr_local_image_with_fallback(local_path).strip()
         except Exception as exc:
@@ -1479,18 +1600,53 @@ async def create_project(
     title = request.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="项目标题不能为空")
+    target_name = request.target_name.strip()
+    target_type = _normalize_target_type(request.target_type)
+    intake = dict(request.metadata)
+    intake.pop('_company_creation_request', None)
+    if request.unified_social_credit_code is not None:
+        if target_type != "company" or not target_name:
+            raise HTTPException(status_code=400, detail="请填写公司名称")
+        code = "".join(unicodedata.normalize("NFKC", request.unified_social_credit_code).split()).upper()
+        alphabet = "0123456789ABCDEFGHJKLMNPQRTUWXY"
+        if len(code) != 18 or any(char not in alphabet for char in code):
+            raise HTTPException(status_code=400, detail="请输入有效的18位统一社会信用代码")
+        weights = (1, 3, 9, 27, 19, 26, 16, 17, 20, 29, 25, 13, 8, 24, 10, 30, 28)
+        weighted_sum = sum(alphabet.index(char) * weight for char, weight in zip(code[:-1], weights))
+        if code[-1] != alphabet[-weighted_sum % len(alphabet)]:
+            raise HTTPException(status_code=400, detail="统一社会信用代码校验失败，请核对后重试")
+        intake.update(company_name=target_name, official_identifier=code)
+    if request.creation_request_id is not None:
+        if request.unified_social_credit_code is None:
+            raise HTTPException(400, "创建请求编号仅用于公司报告快捷入口")
+        creation_id=str(request.creation_request_id)
+        # Serialize creates by owner across API workers without changing the
+        # project schema. The row lock is held until intake and project commit.
+        db.query(User.id).filter(User.id==current_user.id).with_for_update().one()
+        existing=(db.query(ResearchProject,ResearchArtifact.artifact_metadata)
+                  .join(ResearchArtifact,ResearchArtifact.project_id==ResearchProject.id)
+                  .filter(ResearchProject.created_by_id==current_user.id,
+                          ResearchProject.target_type=='company',
+                          ResearchArtifact.artifact_type=='project_intake',
+                          ResearchArtifact.artifact_metadata['_company_creation_request']['id'].as_string()==creation_id)
+                  .first())
+        if existing:
+            project, saved=existing
+            if project.target_name!=target_name or saved['_company_creation_request']['credit_code']!=code:
+                raise HTTPException(409, "创建请求编号已用于其他主体，请重新提交")
+            return _project_response(project,intake_metadata=saved)
+        intake['_company_creation_request']={'id':creation_id,'credit_code':code}
     project = ResearchProject(
         title=title,
-        target_name=request.target_name.strip(),
-        target_type=_normalize_target_type(request.target_type),
+        target_name=target_name,
+        target_type=target_type,
         industry=request.industry.strip(),
         description=request.description.strip(),
         created_by_id=current_user.id,
     )
     db.add(project)
-    db.commit()
-    db.refresh(project)
-    _save_project_intake(db, project, request.metadata)
+    db.flush()
+    _save_project_intake(db, project, intake)
     db.refresh(project)
     return _project_response(project)
 
@@ -1512,7 +1668,9 @@ def list_projects(
             ResearchArtifact.artifact_type == 'project_intake'
         ).order_by(ResearchArtifact.id):
             intake_by_project.setdefault(project_id, metadata or {})
-    rows = [_project_response(item, intake_metadata=intake_by_project.get(item.id, {})) for item in projects]
+    running = _visible_running_projects((item.id for item in projects), db)
+    rows = [_project_response(item, intake_metadata=intake_by_project.get(item.id, {}), running=item.id in running)
+            for item in projects]
     source_query = db.query(func.count(ResearchSource.id)).join(
         ResearchProject, ResearchSource.project_id == ResearchProject.id)
     if current_user.role != "admin":
@@ -1574,11 +1732,12 @@ def get_project_detail(
         func.length(func.trim(ResearchArtifact.content, whitespace)) > 0)
         .filter(ResearchArtifact.project_id == project.id,
                 ResearchArtifact.artifact_type.in_(['desktop_report', 'proposal'])).all())
-    recovery = build_recovery(project, sources, artifacts, trace, running=_is_project_running(project.id),
+    running = project.id in _visible_running_projects((project.id,), db)
+    recovery = build_recovery(project, sources, artifacts, trace, running=running,
                               artifact_metadata={item['id']: item['metadata'] for item in artifact_rows},
                               artifact_text_present=text_present)
     return {
-        "project": _project_response(project).model_dump(),
+        "project": _project_response(project,running=running).model_dump(),
         "intake": _project_intake(project),
         "source_count": len(sources),
         "artifact_count": len(artifacts),
@@ -1596,6 +1755,7 @@ def get_project_detail(
 @router.get("/projects/{project_id}/run-intake")
 def get_project_run_intake(
     project_id: int,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1609,8 +1769,16 @@ def get_project_run_intake(
     report = db.query(ResearchArtifact.id, ResearchArtifact.created_by, ResearchArtifact.artifact_metadata).filter(
         ResearchArtifact.project_id == project_id, ResearchArtifact.artifact_type == 'desktop_report').order_by(ResearchArtifact.version.desc()).first()
     reviewed_id = report.id if report and (report.created_by == 'human_review' or (report.artifact_metadata or {}).get('stage') == 'human_review') else None
+    recovery = {}
+    if project.target_type == 'company' and project.status == 'paused':
+        response.headers['Cache-Control']='no-store'
+        try:
+            resume_token = paused_company_balance_token(research_store,project.id)
+        except Exception as exc:
+            raise HTTPException(status_code=503,detail='暂无法核对公司任务的暂停状态，请稍后重试。') from exc
+        recovery['provider_balance_resume_token'] = resume_token or None
     return {"intake": _project_intake(project), 'reviewed_report_id': reviewed_id, 'client_requirement_files': [
-        {'id': row.id, 'title': row.title, 'created_at': row.created_at.isoformat()} for row in documents]}
+        {'id': row.id, 'title': row.title, 'created_at': row.created_at.isoformat()} for row in documents], **recovery}
 
 
 @router.get("/projects/{project_id}/progress")
@@ -2015,9 +2183,20 @@ def run_research_project(
     current_user: User = Depends(get_current_user),
 ):
     project = _get_project(db, project_id, current_user)
-    if not _mark_project_running(project_id, current_user.id):
+    if request.company_creation_request_id is not None:
+        raise HTTPException(400, '首次启动请求请使用任务进度接口')
+    if not _mark_project_running(project_id, current_user.id, db.get_bind()):
         raise HTTPException(status_code=409, detail="该项目已有工作流正在后台运行，请稍后查看进度")
+    trace_events: list[dict] = []
+    previous_intake = None
+
+    def record_trace(event: dict) -> None:
+        if event.get('type') == 'trace_step':
+            trace_events.append(event)
+
     try:
+        if project.target_type == 'company':
+            previous_intake = _project_intake(project)
         intake = _locked_run_intake(request, target_type=project.target_type)
         recovered_identity = _refresh_failed_upload_ocr(db, project)
         for key, value in recovered_identity.items():
@@ -2026,6 +2205,8 @@ def run_research_project(
         if recovered_identity:
             intake["force_refresh_from_upload_ocr"] = True
         _save_project_intake(db, project, intake)
+        if project.target_type=='company' and request.provider_balance_resume_token:
+            intake['_company_balance_resume_token']=request.provider_balance_resume_token
         artifacts, sources_added = research_workflow.run_project(
             db,
             project,
@@ -2033,14 +2214,16 @@ def run_research_project(
             request.focus_questions,
             FIXED_MAX_RESULTS_PER_QUERY,
             FIXED_GENERATE_PROPOSAL,
+            emit=record_trace if project.target_type == 'company' else None,
             intake=intake,
             pause_requested=lambda: _is_pause_requested(project_id),
         )
-    except WorkflowPaused:
-        project.status = "paused"
-        project.updated_at = datetime.utcnow()
-        db.commit()
-        raise HTTPException(status_code=409, detail="任务已暂停，可稍后点击继续")
+    except (WorkflowPaused, CompanyFlowLimit) as exc:
+        _save_paused_workflow(db, project, exc, trace_events, previous_intake)
+        resume_token=getattr(exc,'provider_balance_resume_token','')
+        raise HTTPException(status_code=409, detail=exc.pause_message if isinstance(exc,CompanyFlowLimit)
+                            else "任务已暂停，可稍后点击继续",
+                            headers={'X-Company-Balance-Resume-Token':resume_token} if resume_token else None)
     except Exception as exc:
         project.status = "failed"
         project.updated_at = datetime.utcnow()
@@ -2062,13 +2245,27 @@ async def run_research_project_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    _get_project(db, project_id, current_user)
+    project = _get_project(db, project_id, current_user)
+    initial_request = request.company_creation_request_id
+    if initial_request is not None:
+        creation = _project_intake(project).get('_company_creation_request') or {}
+        if project.target_type != 'company' or creation.get('id') != str(initial_request):
+            raise HTTPException(409, '首次启动编号与任务不匹配，请在尽调任务中核对')
+    run_request = ResearchRunRequest() if initial_request is not None else request
     user_id = current_user.id
     is_admin = current_user.role == "admin"
+    run_bind = db.get_bind()
 
     async def event_generator():
         try:
-            admitted = _mark_project_running(project_id, current_user.id)
+            admitted = _mark_project_running(project_id, user_id, run_bind)
+        except ProjectRunningElsewhere as exc:
+            if project.target_type == 'company':
+                event={'type':'workflow_running_elsewhere','project':_project_response(project,running=True).model_dump()}
+            else:
+                event={'type':'error','content':exc.detail}
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            return
         except HTTPException as exc:
             yield f"data: {json.dumps({'type': 'error', 'content': exc.detail}, ensure_ascii=False)}\n\n"
             return
@@ -2156,6 +2353,7 @@ async def run_research_project_stream(
 
         def worker():
             worker_db = SessionLocal()
+            previous_intake = None
             try:
                 project = worker_db.query(ResearchProject).filter(ResearchProject.id == project_id).first()
                 if not project:
@@ -2164,7 +2362,15 @@ async def run_research_project_stream(
                 if not is_admin and project.created_by_id != user_id:
                     emit({"type": "error", "content": "无权访问该研究项目"})
                     return
-                intake = _locked_run_intake(request, target_type=project.target_type)
+                # Recheck the persisted status while owning the same run lock
+                # as a normal launch. A late initial request must not rerun it.
+                if initial_request is not None and project.status != 'draft':
+                    emit({"type": "initial_start_already_handled",
+                          "project": _project_response(project,running=False).model_dump()})
+                    return
+                if project.target_type == 'company':
+                    previous_intake = _project_intake(project)
+                intake = _locked_run_intake(run_request, target_type=project.target_type)
                 recovered_identity = _refresh_failed_upload_ocr(worker_db, project)
                 for key, value in recovered_identity.items():
                     if value and not str(intake.get(key) or "").strip():
@@ -2172,11 +2378,13 @@ async def run_research_project_stream(
                 if recovered_identity:
                     intake["force_refresh_from_upload_ocr"] = True
                 _save_project_intake(worker_db, project, intake)
+                if project.target_type=='company' and run_request.provider_balance_resume_token:
+                    intake['_company_balance_resume_token']=run_request.provider_balance_resume_token
                 artifacts, sources_added = research_workflow.run_project(
                     worker_db,
                     project,
-                    request.search_queries,
-                    request.focus_questions,
+                    run_request.search_queries,
+                    run_request.focus_questions,
                     FIXED_MAX_RESULTS_PER_QUERY,
                     FIXED_GENERATE_PROPOSAL,
                     emit=emit,
@@ -2192,15 +2400,15 @@ async def run_research_project_stream(
                         "sources_added": sources_added,
                     }
                 )
-            except WorkflowPaused:
+            except (WorkflowPaused, CompanyFlowLimit) as exc:
                 try:
                     project = worker_db.query(ResearchProject).filter(ResearchProject.id == project_id).first()
                     if project:
-                        _save_workflow_trace(worker_db, project, trace_events)
-                        project.status = "paused"
-                        project.updated_at = datetime.utcnow()
-                        worker_db.commit()
-                    emit({"type": "paused", "content": "任务已暂停，可点击继续恢复"})
+                        _save_paused_workflow(worker_db, project, exc, trace_events, previous_intake)
+                    resume_token=getattr(exc,'provider_balance_resume_token','')
+                    emit({"type": "paused", "content": exc.pause_message if isinstance(exc,CompanyFlowLimit)
+                          else "任务已暂停，可点击继续恢复",
+                          **({'provider_balance_resume_token':resume_token} if resume_token else {})})
                 except Exception:
                     pass
             except Exception as exc:
@@ -2216,17 +2424,17 @@ async def run_research_project_stream(
                     pass
                 emit({"type": "error", "content": str(exc)})
             finally:
-                worker_db.close()
-                _unmark_project_running(project_id)
-                emit({"type": "done"})
+                try:
+                    worker_db.close()
+                finally:
+                    _unmark_project_running(project_id)
+                    emit({"type": "done"})
 
         task = asyncio.create_task(asyncio.to_thread(worker))
         try:
             while True:
                 event = await queue.get()
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                if event.get("type") == "trace_step" and len(trace_events) % 20 == 0:
-                    asyncio.create_task(asyncio.to_thread(persist_trace_snapshot, list(trace_events)))
                 if event.get("type") == "done":
                     break
         finally:
@@ -2271,10 +2479,11 @@ async def _run_saved_proposal_stream(project_id, request, db, current_user, *, f
         raise HTTPException(409, '请先上传并保存人工复核后的桌面研究报告，再生成正式方案')
     user_id = current_user.id
     is_admin = current_user.role == "admin"
+    run_bind = db.get_bind()
 
     async def event_generator():
         try:
-            admitted = _mark_project_running(project_id, current_user.id)
+            admitted = _mark_project_running(project_id, user_id, run_bind)
         except HTTPException as exc:
             yield f"data: {json.dumps({'type': 'error', 'content': exc.detail}, ensure_ascii=False)}\n\n"
             return
@@ -2343,9 +2552,11 @@ async def _run_saved_proposal_stream(project_id, request, db, current_user, *, f
                     pass
                 emit({"type": "error", "content": str(exc)})
             finally:
-                worker_db.close()
-                _unmark_project_running(project_id)
-                emit({"type": "done"})
+                try:
+                    worker_db.close()
+                finally:
+                    _unmark_project_running(project_id)
+                    emit({"type": "done"})
 
         task = asyncio.create_task(asyncio.to_thread(worker))
         try:
@@ -2753,6 +2964,7 @@ def download_artifact(
     if artifact.artifact_type=='desktop_report' and metadata.get('default_download_format')=='zip':
         bundle_key=metadata.get('delivery_bundle_object_key')
         if not bundle_key:raise HTTPException(status_code=409,detail='完整交付包尚未生成')
+        bundle_key=_project_file_key(bundle_key,artifact.project_id)
         try:payload=research_store.get_bytes(bundle_key)
         except Exception as exc:raise HTTPException(status_code=503,detail='完整交付包暂不可读取') from exc
         return Response(content=payload,media_type='application/zip',

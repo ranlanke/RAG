@@ -43,6 +43,8 @@ def source_repo(tmp_path):
         'backend/app.py': 'print("committed application")\n',
         'frontend/index.html': '<html>committed frontend</html>\n',
         'frontend/vendor/LICENSE.txt': 'synthetic license\n',
+        'frontend/vendor/knowledge-editor/THIRD_PARTY_NOTICES.md': 'synthetic notices\n',
+        'frontend/vendor/knowledge-editor/licenses/example-LICENSE': 'synthetic upstream license\n',
         'pyproject.toml': '[project]\nname="test-release"\n',
         'scripts/check-production-config.py': (ROOT / 'scripts/check-production-config.py').read_text(encoding='utf-8'),
         'deploy/supermew.service': (ROOT / 'deploy/supermew.service').read_text(encoding='utf-8'),
@@ -73,6 +75,8 @@ def test_committed_source_only_and_private_files_excluded(source_repo, tmp_path)
     package, manifest = release.build_release(source_repo, 'HEAD', tmp_path / 'out')
     files = members(package)
     assert files['backend/app.py'] == b'print("committed application")\n'
+    assert files['frontend/vendor/knowledge-editor/THIRD_PARTY_NOTICES.md'] == b'synthetic notices\n'
+    assert files['frontend/vendor/knowledge-editor/licenses/example-LICENSE'] == b'synthetic upstream license\n'
     assert 'backend/untracked.py' not in files
     assert not any(name.startswith(('.env', 'work/', 'data/', 'deliverables/')) for name in files)
     assert manifest['commit'] == git(source_repo, 'rev-parse', 'HEAD')

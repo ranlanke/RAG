@@ -191,10 +191,21 @@ def platform_requirement_ids(requirements, provider, tool, arguments, *, planned
     if provider=='xiniu' and tool.startswith('get_company_info:'):
         tool,aspect=tool.split(':',1)
         if not planned and arguments.get('aspect')!=aspect:return []
-    return sorted({r['requirement_id'] for r in requirements for route in r.get('routes', [])
-                   if route['provider'] == provider and route['tool'] == tool and
-                   (not aspect or route['arguments'].get('aspect')==aspect) and
-                   (planned or all(arguments.get(k) == v for k, v in route['arguments'].items()))})
+    matched = set()
+    for requirement in requirements:
+        scope = requirement.get('scope') or {}
+        code = str(scope.get('official_identifier') or '').strip().upper()
+        comparable = arguments
+        if provider == 'qcc' and code and str(arguments.get('searchKey') or '').upper() == code:
+            comparable = {**arguments, 'searchKey': scope.get('target_name')}
+        for route in requirement.get('routes', []):
+            if route['provider'] != provider or route['tool'] != tool:
+                continue
+            if aspect and route['arguments'].get('aspect') != aspect:
+                continue
+            if planned or all(comparable.get(key) == value for key, value in route['arguments'].items()):
+                matched.add(requirement['requirement_id'])
+    return sorted(matched)
 
 
 def resume_gap_intake(intake, queries, requirements):

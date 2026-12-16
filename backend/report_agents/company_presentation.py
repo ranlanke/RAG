@@ -14,6 +14,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from urllib.parse import urlparse
+from xml.etree import ElementTree
 
 from .company_editorial import record_payload, fingerprint, comparable_conflicts
 from .company_transport import bounded_company_invoke
@@ -403,24 +404,46 @@ def main_usage(usage,package,focus=None):
 
 def source_captions(project,usage=None):
     """Display an explicit retained cover heading without rewriting metadata."""
-    from .company_evidence import source_body
+    from .company_diligence import exchange
+    from .company_evidence import document_pages, source_body
     from .company_governance import get
     from .company_text import match_compact
     target=str(project.target_name);result={}
     for source in getattr(project,'sources',[]) or []:
-        raw,_=source_body(source)
+        raw,origin=source_body(source)
+        if origin=='discovery_summary':
+            continue
         lines=[re.sub(r'^#{1,6}\s*','',line.strip()) for line in raw[:1200].splitlines() if line.strip()]
         if lines and re.fullmatch(r'--- PDF page \d+ ---',lines[0]):lines=lines[1:]
-        if len(lines)<2 or match_compact(lines[0])!=match_compact(target):continue
-        tail=lines[1]
-        if len(tail)>100 or not re.match(r'(?:章\s*程|公司章程|(?:20\d{2}\s*年)?(?:年度|半年度|季度)报告|annual\s+report|interim\s+report|articles\s+of\s+association)(?:\s|[（(]|$)',tail,re.I):continue
+        heading=lines[:2]
+        tail=heading[1] if len(heading)>1 else ''
+        board=False
+        if not (tail and match_compact(heading[0])==match_compact(target)
+                and re.match(r'(?:章\s*程|公司章程|(?:20\d{2}\s*年)?(?:年度|半年度|季度)报告|annual\s+report|interim\s+report|articles\s+of\s+association)(?:\s|[（(]|$)',tail,re.I)):
+            if not exchange(source):
+                continue
+            pages=document_pages(source)
+            cover=next((p['text'] for p in pages if p['page']==1 and not p.get('native_text_issue')),'')
+            opening=[line.strip() for line in cover[:1000].splitlines() if line.strip()][:9]
+            for index,(owner,notice) in enumerate(zip(opening,opening[1:])):
+                if (match_compact(owner)==match_compact(target)
+                        and re.fullmatch(r'第[一二三四五六七八九十百]+届董事会第[一二三四五六七八九十百]+次会议决议公告',match_compact(notice))
+                        and all(field in ''.join(opening[:index]) for field in ('股票代码','编号'))):
+                    heading=[owner,notice]
+                    tail=notice
+                    board=True
+                    break
+            if not board:
+                continue
         original=str(get(source,'title') or '');url=str(get(source,'url') or '')
         if not url:continue
-        caption=lines[0]+' '+re.sub(r'章\s+程','章程',tail)
+        caption=heading[0]+' '+re.sub(r'章\s+程','章程',tail)
         mismatch=bool(re.search(r'公司|Limited|Inc\.?|Ltd\.?',original,re.I) and match_compact(target) not in match_compact(original))
+        if board and original and match_compact(tail) not in match_compact(original):
+            mismatch=True
         result[url]={'title':caption,'original_title':original,'mismatch':mismatch,
-            'basis':'retained_body_cover_heading','body_heading_quote':'\n'.join(lines[:2]),
-            'body_sha256':hashlib.sha256(raw.encode('utf-8')).hexdigest(),'source_id':get(source,'id')}
+            'basis':'native_board_notice_cover' if board else 'retained_body_cover_heading','body_heading_quote':'\n'.join(heading),
+            'body_sha256':hashlib.sha256((cover if board else raw).encode('utf-8')).hexdigest(),'source_id':get(source,'id')}
     by_id={str(c['source_id']):(url,c) for url,c in result.items() if c.get('source_id') is not None}
     for row in (usage or {}).get('records',[]):
         for proof in row.get('provenance',[]):
@@ -434,6 +457,34 @@ def source_captions(project,usage=None):
                     result[url]=caption
             except ValueError:continue
     return result
+
+
+def align_native_board_caption_mentions(text, sources, captions):
+    """Correct quoted source labels only where the same evidence ID is cited."""
+    from .company_governance import get
+    from .company_source_review import evidence_id
+
+    for source in sources:
+        caption=captions.get(str(get(source,'url') or ''),{})
+        prior=str(get(source,'title') or '')
+        if caption.get('basis')!='native_board_notice_cover' or not prior or '董事会' in prior:
+            continue
+        anchor=f'[{evidence_id(source)}]'
+        blocks=text.split('\n\n')
+        for index,block in enumerate(blocks):
+            if anchor not in block:
+                continue
+            amended=block.replace(f'《{prior}》',f'《{caption["title"]}》')
+            if amended==block and '内部控制评价报告' in prior and re.search(r'董事会.{0,28}(?:候选人|换届选举)',block):
+                lead,separator,remainder=block.partition('，')
+                if separator and lead.startswith('根据') and '内部控制评价报告' in lead:
+                    headline=caption['body_heading_quote'].splitlines()[-1]
+                    lead=re.sub(r'(?:20\d{2}\s*年度)?内部控制评价报告(?:及'+re.escape(headline)+')?',
+                                lambda _:headline,lead,count=1)
+                    amended=lead+separator+remainder
+            blocks[index]=amended
+        text='\n\n'.join(blocks)
+    return text
 
 
 def render_annex(usage,package,target,source_captions=None):
@@ -532,17 +583,33 @@ def knowledge_annex_text(content,expected_sha256,expected_native_sha256):
     return '\n\n'.join(lines)
 
 
-def delivery_bundle(docx_payload,annex):
-    """Export the actual Word and exact attachment as one verified package."""
-    stream=io.BytesIO();native=annex.encode('utf-8')
+def delivery_bundle(docx_payload, annex, *, chapter_annex=''):
+    """Export Word and each referenced attachment as one verified package."""
+    stream=io.BytesIO()
+    files={'分析主报告.docx' if annex else '主报告.docx':docx_payload}
+    metadata={}
+    if annex:
+        native=annex.encode('utf-8')
+        files['完整证据附件.html']=native
+        metadata.update(evidence_annex_status='passed',evidence_annex_sha256=hashlib.sha256(native).hexdigest())
+    if chapter_annex:
+        chapter_payload=chapter_annex.encode('utf-8')
+        files['章节证据附件.html']=chapter_payload
+        metadata['chapter_annex_sha256']=hashlib.sha256(chapter_payload).hexdigest()
+        with zipfile.ZipFile(io.BytesIO(docx_payload)) as word:
+            relationships = ElementTree.fromstring(word.read('word/_rels/document.xml.rels'))
+        linked_attachments = {relation.get('Target') for relation in relationships
+                              if relation.get('Type', '').endswith('/hyperlink')}
+        for filename in ('evidence-annex.html', 'reader-excerpts.html'):
+            if filename in linked_attachments:
+                files[filename] = chapter_payload
     with zipfile.ZipFile(stream,'w',compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('分析主报告.docx',docx_payload)
-        archive.writestr('完整证据附件.html',native)
+        for name, content in files.items():
+            archive.writestr(name,content)
     payload=stream.getvalue()
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        if (archive.testzip() is not None or archive.namelist()!=['分析主报告.docx','完整证据附件.html'] or
-                archive.read('分析主报告.docx')!=docx_payload or archive.read('完整证据附件.html')!=native):
+        if (archive.testzip() is not None or archive.namelist()!=list(files) or
+                any(archive.read(name)!=content for name,content in files.items())):
             raise ValueError('company_delivery_bundle_integrity_failed')
-    return payload,{'evidence_annex_status':'passed','delivery_bundle_status':'passed',
-        'evidence_annex_sha256':hashlib.sha256(native).hexdigest(),
+    return payload,{**metadata,'delivery_bundle_status':'passed',
         'delivery_bundle_sha256':hashlib.sha256(payload).hexdigest(),'default_download_format':'zip'}

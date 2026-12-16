@@ -47,7 +47,7 @@ def corpus_cache_matches(project,package):
     return True
 
 
-def collect_statements(project,review):
+def collect_statements(project,review,*,include_platform_fields=True):
     records=[];seen={}
     kinds_by_url={}
     for source in list(getattr(project,'sources',[]) or []):
@@ -95,6 +95,8 @@ def collect_statements(project,review):
         for record in getattr(project,'company_'+name+'_package',{}).get('facts',[]):
             add(record,chapter,'specialized_checked_record')
     for record in review.get('facts',[]):add(record,record['chapter'],'literal_original_statement')
+    if not include_platform_fields:
+        return list(seen.values())
     # Native platform fields shorter than a prose sentence (including zero or
     # unknown values) must not disappear at a sentence-length/topic threshold.
     # They remain query-return observations, never automatic scoring inputs.
@@ -406,6 +408,27 @@ def render_compact_chapters(project,digest,outline,original_sections):
     groups=digest['groups']
     for chapter in range(2,12):
         selected=[g for g in groups if g['chapter']==chapter]
+        # A review batch can span several existing chapter aspects. Route its
+        # paragraphs by their saved evidence decisions, never drop the prose.
+        information={r['information_id']:r for r in (getattr(project,'company_information_usage_package',{}) or {}).get('records',[])}
+        for index,g in enumerate(selected):
+            # The independent reviewer can find support outside the author's
+            # initial citations. Bind those reviewed IDs to their actual sources.
+            extra=list(dict.fromkeys(e for iid in g.get('review_source_ids',[]) if iid in information
+                for e in information[iid].get('evidence_ids',[]) if e not in g.get('evidence_ids',[])))
+            if extra:
+                g={**g,'summary':g['summary']+'\n\n'+refs({'evidence_ids':extra}),
+                   'evidence_ids':list(dict.fromkeys(g.get('evidence_ids',[])+extra))}
+            if g.get('content_role')=='history_timeline':
+                from .company_history_timeline import render_timeline
+                g={**g,'summary':render_timeline(project,g['timeline_data'])+'\n\n'+refs(g)}
+            # Keep caller-owned digest receipts immutable during rendering.
+            selected[index]=g
+        summaries=[g for g in selected if g.get('content_role')=='chapter_summary']
+        selected=[g for g in selected if g.get('content_role')!='chapter_summary']
+        selected=[{**g,'aspect':next((information[i].get('decision',{}).get('aspect') for i in g.get('information_ids',[])
+                    if i in information and information[i].get('decision',{}).get('aspect') in outline[chapter-1][1]),outline[chapter-1][1][0])}
+                  if g['aspect'] not in outline[chapter-1][1] else g for g in selected]
         if not selected and chapter not in original_sections:continue
         lines=[f'## {chapter}. '+outline[chapter-1][0],'']
         package=getattr(project,'company_'+CHAPTER_PACKAGES[chapter]+'_package',{}) or {}
@@ -423,36 +446,47 @@ def render_compact_chapters(project,digest,outline,original_sections):
                     note=str(definition.get('text') or '').strip()
                     if note and (note,tuple(ids)) not in seen:
                         seen.add((note,tuple(ids)));lines+=[note+refs({'evidence_ids':ids}),'']
-        for aspect in outline[chapter-1][1]:
-            current=[g for g in selected if g['aspect']==aspect]
-            if not current:continue
-            lines+=['### '+aspect,'']
-            for group in current:lines+=[group['summary'],'']
-            ids=list(dict.fromkeys(e for group in current for e in group['evidence_ids']))
-            if any(not cited_evidence_ids(group['summary']) for group in current):
-                lines+=[refs({'evidence_ids':ids}),'']
+        original_tables=defaultdict(list)
         if chapter==2:
             governance=getattr(project,'company_governance_package',{})
             facts=governance.get('facts',[])
             registry=[r for r in facts if r.get('kind')=='registry']
             if registry:
-                lines+=['### 关键登记字段（保留原值与时期）','']+_table(['字段','原值','资料期／主体','来源'],[
+                original_tables['主体工商信息表']+=['**关键登记字段（保留原值与时期）**','']+_table(['字段','原值','资料期／主体','来源'],[
                     [r['field'],r.get('value',''),str(r.get('period') or r.get('as_of') or '原页时点待核')+'；'+str(r.get('entity') or project.target_name),refs(r)] for r in registry])
             beneficial_text=render_beneficial_ownership(governance)
             registered_text=render_registered_shareholders(governance)
             if registered_text:
-                lines+=['',registered_text,'']
+                original_tables['股权与治理信息表']+=['',registered_text,'']
             personnel_text=render_governance_personnel(governance)
             if personnel_text:
-                lines+=['',personnel_text,'']
+                original_tables['股权与治理信息表']+=['',personnel_text,'']
             if beneficial_text:
-                lines+=['',beneficial_text,'']
+                original_tables['股权与治理信息表']+=['',beneficial_text,'']
         if chapter==6:
             financial=getattr(project,'company_assessment_package',{}).get('financial_observations',[])
             if financial:
-                lines+=['### 已核对经营数据原表','']+_table(['主体／报告期','指标','本期原值','上年同期原值','原单位／来源'],[
+                original_tables['分部门业务运营数据核验表']+=['**已核对经营数据原表**','']+_table(['主体／报告期','指标','本期原值','上年同期原值','原单位／来源'],[
                     [str(r.get('entity') or project.target_name)+'；'+r['period'],r['metric'],r['value'],r.get('previous_value',''),str(r.get('currency') or '')+r['unit']+'；'+refs(r)] for r in financial])
-        sections[chapter]='\n'.join(lines)
+        for aspect in outline[chapter-1][1]:
+            current=[g for g in selected if g['aspect']==aspect]
+            if not current and not original_tables.get(aspect):continue
+            lines+=['### '+aspect,'']
+            current.sort(key=lambda g: g.get('content_role')!='history_timeline')
+            for group in current:lines+=[group['summary'],'']
+            ids=list(dict.fromkeys(e for group in current for e in group['evidence_ids']))
+            if any(not cited_evidence_ids(group['summary']) for group in current):
+                lines+=[refs({'evidence_ids':ids}),'']
+            lines+=original_tables.get(aspect,[])
+        from .company_research_completeness import graph_block
+        visuals=graph_block(original_sections.get(chapter,''))
+        if visuals:lines+=['',visuals]
+        from company_chapters import chapter_summary_required
+        if summaries and chapter_summary_required(chapter):
+            lines+=['### 本章小结','']
+            for group in summaries:lines += [group['summary'],'']
+        from .company_reader_format import reader_text
+        sections[chapter]=reader_text('\n'.join(lines))
     return sections
 
 

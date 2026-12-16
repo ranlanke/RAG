@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from urllib.parse import urlparse
 
+from search_results import canonical_source_url
+
 from .company_evidence import source_body
 from .company_governance import get, _table, refs, cited_evidence_ids
 from .company_issuer_identity import build_issuer_identity, publisher_anchor
@@ -598,7 +600,7 @@ def source_coverage(project,cleaned,report):
         for eid in statement.get('evidence_ids',[]):detailed_statements[eid].append(statement['statement_id'])
     rows=[];seen={}
     for source in list(getattr(project,'sources',[]) or []):
-        meta=get(source,'source_metadata',{}) or {};url=str(get(source,'url'));local=cards[url]
+        meta=get(source,'source_metadata',{}) or {};url=str(get(source,'url') or '');local=cards[url]
         ids={str(f.get('evidence_id') or evidence_id(source)) for f in local} | {evidence_id(source)}
         raw,origin=source_body(source);sig=hashlib.sha256(raw.encode()).hexdigest() if raw else ''
         duplicate=seen.get(sig) if raw and origin!='discovery_summary' else None
@@ -640,7 +642,8 @@ def source_coverage(project,cleaned,report):
             'appendix_statements':getattr(project,'company_source_review_package',{}).get('appendix_statements',[]),
             'compact_digest':digest.get('diagnostic',{}),
             'summary':{'source_records':len(rows),
-            'normalized_urls':len({r['url'].rstrip('/') for r in rows}),'fact_cards':sum(r['fact_cards'] for r in rows),
+            'normalized_urls':len({canonical_source_url(r['url']) for r in rows if r['url']}),
+            'fact_cards':sum(r['fact_cards'] for r in rows),
             'parser_candidate_sources':sum(bool(r['chapter_candidates']) for r in rows),
             'packaged_sources':sum(bool(r['packaged_in']) for r in rows),
             'claim_packaged_sources':sum(bool(r['claim_packaged_in']) for r in rows),
@@ -651,3 +654,22 @@ def source_coverage(project,cleaned,report):
             'outcomes':dict(Counter(r['outcome'] for r in rows)),
             'origins':dict(Counter(r['text_origin'] for r in rows)),
             'fetch_status':dict(Counter(r['fetch_status'] for r in rows))}}
+
+
+def render_source_coverage(summary):
+    """Report collection outcomes in source records, separately from index IDs and URLs."""
+    labels = {
+        'body_cited':'正文已引用', 'discovery_only_or_failed_original':'仅检索线索或原文未取得',
+        'exact_original_duplicate':'归档正文完全重复', 'entity_rejected_or_ambiguous':'主体不符或有歧义',
+        'reviewed_literal_claims':'已有逐字核对论据，正文引用待核',
+        'reviewed_no_accepted_claim':'已复核，尚无可新增论据',
+        'reviewed_appendix_only':'已复核，佐证或上下文条目保留于附录',
+        'target_matched_unconsumed_pending_review':'主体匹配但正文未使用，仍待复核',
+        'context_or_unbound_pending_review':'背景或主体尚未绑定，仍待复核',
+    }
+    return ['', '### 全部来源处理覆盖', '',
+            f"共{summary['source_records']}条来源记录，对应{summary['normalized_urls']}个规范化链接。"
+            f"第1—12章正文引用涉及{summary['body_cited_sources']}条来源记录。"
+            '逐条处理结果、原文提取情况和引用去向见同项目“逐来源处理台账”附件。', '',
+            '| 处理结果 | 来源记录数 |', '| --- | --- |',
+            *(f'| {labels.get(state,state)} | {count} |' for state,count in sorted(summary['outcomes'].items()))]

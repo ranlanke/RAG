@@ -5,6 +5,8 @@ from uuid import uuid4
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from assistant_product_context import loaded_release
+
 
 def create_version_router(industry_versions: dict[str, str]) -> APIRouter:
     # Capture values bound to the already imported workflow modules. Reading
@@ -16,6 +18,9 @@ def create_version_router(industry_versions: dict[str, str]) -> APIRouter:
         'industry': dict(industry_versions),
         'workflow': {'version': 'due-diligence-three-step-v1', 'proposal': 'proposal-client-requirements-v1'},
     }
+    release = loaded_release(full=True)
+    if release:
+        snapshot['commit'] = release
     router = APIRouter(tags=['system'])
 
     @router.get('/version', summary='查询已加载的后端版本')

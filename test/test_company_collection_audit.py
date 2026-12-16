@@ -37,6 +37,22 @@ def test_module_reserve_counts_originals_without_double_counting_query_tracker_v
     assert module_host_counts(rows)=={('example.org','治理'):1,('example.org','业务'):1}
 
 
+@pytest.mark.parametrize(('states','expected'),[
+    ({'bocha':{'status':'not_configured'}},'unavailable'),
+    ({'bocha':{'status':'returned','result_count':0},'exa':{'status':'failed','http_status':401}},'partial'),
+    ({'bocha':{'status':'returned','result_count':0}},'returned_no_candidates'),
+    ({},'unverified_empty'),
+])
+def test_query_receipt_distinguishes_empty_results_from_unavailable_engines(states,expected):
+    audit=CollectionAudit(TARGET)
+    request={'query':'公告','configured_providers':['bocha','exa'],'parameters':{'limit':6}}
+    query={'company_web_request':request,'search_result_audit':{'engine_states':states}}
+    audit.record_web_queries([(query,[])])
+    receipt,=audit.snapshot([])['web_query_receipts']
+    assert receipt['status']==expected and receipt['candidate_count']==0
+    assert receipt['request']==request and receipt['engine_states']==states
+
+
 @pytest.mark.parametrize('provider_text',[False,True])
 def test_real_collector_can_admit_a_primary_for_an_uncovered_module_after_another_module_deferred_it(monkeypatch,tmp_path,provider_text):
     from sqlalchemy import create_engine

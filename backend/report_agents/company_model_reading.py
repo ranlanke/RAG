@@ -1,7 +1,7 @@
 """Complete native candidates and semantic routing for the chapter workflow.
 
-No content word, publisher category, field length or publication date is an
-admission rule. Offsets and hashes bind model selections to this task's bytes.
+Native evidence retains its original offsets and hashes. Sources already
+rejected by entity validation remain in the audit without entering review.
 """
 from bisect import bisect_right
 import hashlib
@@ -71,6 +71,11 @@ def prepare_model_corpus(project,*,context=None):
         states[sid]=state
         if project_id is not None and get(source,'project_id',project_id) not in {None,project_id}:
             state['state']='foreign_task_source';continue
+        validation = meta.get('entity_validation')
+        if validation in {'rejected', 'ambiguous'}:
+            state.update(state='entity_subject_quarantined', entity_validation=validation,
+                         reading_scope='excluded_subject_conflict', unread_ranges=[])
+            continue
         if not raw:
             state['state']='empty_original';continue
         if origin=='discovery_summary':
@@ -110,6 +115,8 @@ def prepare_model_corpus(project,*,context=None):
 
 def validate_model_selection(row,doc,target,as_of=''):
     from company_flow_state import fingerprint
+    if (doc.get('subject_binding') or {}).get('entity_validation') in {'rejected', 'ambiguous'}:
+        return None, 'entity_subject_quarantined'
     if doc.get('collection_failure'):return None,'platform_collection_gap_not_company_fact'
     window=next((w for w in doc['windows'] if w['window_id']==str(row.get('window_id') or '')),None)
     if window is None:return None,'unknown_window'

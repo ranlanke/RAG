@@ -30,7 +30,17 @@ class ResearchObjectStore:
 
     def _local_path(self, key: str) -> Path:
         root = self.local_root.resolve()
-        path = (root / self.validate_key(key)).resolve()
+        key = self.validate_key(key)
+        if os.name == 'nt' and len(str(root / key)) >= 248 and not str(root).startswith('\\\\?\\'):
+            # Resolve with the extended prefix so containment checks and I/O see the same path.
+            unc = str(root).startswith('\\\\')
+            root = Path(('\\\\?\\UNC\\' + str(root)[2:]) if unc else ('\\\\?\\' + str(root)))
+        path = (root / key).resolve()
+        if os.name == 'nt' and str(root).startswith('\\\\?\\'):
+            # Path.resolve drops the prefix for existing short paths.
+            if not str(path).startswith('\\\\?\\'):
+                unc = str(path).startswith('\\\\')
+                path = Path(('\\\\?\\UNC\\' + str(path)[2:]) if unc else ('\\\\?\\' + str(path)))
         if root not in path.parents:
             raise ValueError("Invalid storage path")
         return path
@@ -71,13 +81,12 @@ class ResearchObjectStore:
 
         path = self._local_path(safe_key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        import os
         import stat
         import tempfile
         temporary = None
         try:
             mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.'+path.name+'.', delete=False) as stream:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.tmp-', delete=False) as stream:
                 temporary = Path(stream.name)
                 os.chmod(temporary, mode)
                 stream.write(payload)

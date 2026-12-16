@@ -473,6 +473,9 @@ class CompanyReportAgent:
                 invoke, cache=getattr(project, 'company_event_review_cache', None), trace_emit=trace_emit)
             from .company_checkpoint import checkpoint_generation_stage
             checkpoint_generation_stage(project, emit, trace_emit)
+            from .company_closing_evidence import reviewed_risk_items
+            review_errors = []
+            reviewed_items = reviewed_risk_items(project, invoke, review_errors=review_errors)
             package_payload = build_risk_register(
                 parsed if isinstance(parsed, dict) else {}, str(project.target_name or ""),
                 list(getattr(project, "sources", []) or []),
@@ -481,7 +484,10 @@ class CompanyReportAgent:
                 query_attempts=getattr(project, "company_judicial_query_attempts", []),
                 displayed_judicial=getattr(project,"company_judicial_package",{}),
                 event_reviews=project.company_event_review_package,
+                reviewed_items=reviewed_items,
             )
+            if review_errors:
+                package_payload['reviewed_paragraph_errors'] = review_errors
             project.company_risk_register_package = package_payload
             chapter = agents[index].execute(lambda: self._write_risk_register(project, package_payload, emit, trace_emit))
             sections_by_index[11] = chapter
@@ -499,7 +505,7 @@ class CompanyReportAgent:
                 event_reviews=getattr(project, 'company_event_review_package', None),
             )
             project.company_assessment_package = package_payload
-            chapter = agents[index].execute(lambda: self._write_assessment(project, package_payload, emit, trace_emit))
+            chapter = agents[index].execute(lambda: self._write_assessment(project, package_payload, emit, trace_emit, invoke=invoke))
             sections_by_index[12] = chapter
             section_evidence_ids[12] = sorted(set(cited_evidence_ids(chapter)))
         elif index <= 12:
@@ -673,9 +679,23 @@ class CompanyReportAgent:
              section=self.outline[10][0], status="fallback" if errors else "done")
         return chapter
 
-    def _write_assessment(self, project: Any, package: dict, emit, trace_emit=None) -> str:
-        chapter = render_assessment(package)
-        errors = assessment_errors(chapter, package)
+    def _write_assessment(self, project: Any, package: dict, emit, trace_emit=None, *, invoke=None) -> str:
+        from .company_assessment import VERSION as ASSESSMENT_VERSION
+        from .company_research_completeness import confuses_equity_rights_with_people
+        originals=getattr(project,'sources',None)
+        if originals and package.get('version') not in (None,ASSESSMENT_VERSION):
+            package=build_assessment_package({},str(project.target_name or ""),list(originals),
+                industry=str(getattr(project,'industry','') or ''),
+                intake=getattr(project,'company_research_intake',{}) or {},
+                event_reviews=getattr(project,'company_event_review_package',None))
+            project.company_assessment_package=package
+        register = getattr(project, 'company_risk_register_package', {}) or {}
+        events = [event for event in register.get('entries', []) if event['kind'] == 'reviewed_event'
+                  and event.get('category') in {'业务与运营风险', '行业特殊风险'}
+                  and event.get('fact_record', {}).get('unknown')
+                  and not confuses_equity_rights_with_people(event['fact_record'].get('fact') or '')][:3]
+        chapter = render_assessment(package, reviewed_events=events)
+        errors = assessment_errors(chapter, package, reviewed_events=events)
         project.company_assessment_diagnostic = {
             "version": package["version"], **package["diagnostic"], "errors": errors,
             "degraded": bool(errors), "information_gaps": package["information_gaps"],
@@ -686,7 +706,13 @@ class CompanyReportAgent:
              section=self.outline[11][0], status="fallback" if errors else "done")
         if not any(d.get('score') is not None for d in package.get('dimensions',[])):
             project.company_assessment_diagnostic['presentation']='unscored_rubric_retained_in_metadata'
-            return '## 12. '+self.outline[11][0]
+            risk_notes = chapter.partition('### 核心制约与下一步判断条件')[2].split('### 分项锚点', 1)[0]
+            chapter='## 12. '+self.outline[11][0]
+            if events:
+                chapter += '\n\n### 核心制约与下一步判断条件\n' + risk_notes.strip('\n')
+        if invoke is not None:
+            from .company_research_completeness import qualitative_assessment
+            chapter=qualitative_assessment(project,chapter,invoke,self.outline)
         return chapter
 
     def _write_summary(self, project: Any, cleaned_json: str, completed_sections: dict[int, str], invoke, emit, trace_emit=None) -> str:
@@ -703,8 +729,18 @@ class CompanyReportAgent:
         package = build_company_summary_package(
             cleaned, str(project.target_name or ""), list(getattr(project, "sources", []) or []),
             chapter_packages={key: getattr(project, 'company_' + key + '_package', {})
-                              for key in ('assessment', 'reputation', 'business', 'governance', 'management','editorial')},
+                              for key in ('assessment', 'reputation', 'business', 'governance', 'management','editorial','risk_register')},
         )
+        from .company_assessment import assessment_state
+        from .company_summary import summary_from_assessment, summary_with_assessment
+        package['assessment_state']=assessment_state(getattr(project,'company_assessment_package',{}) or {})
+        shared = (getattr(project, 'company_qualitative_assessment_package', {}) or {}).get('findings', [])
+        if shared:
+            package['facts'] += [
+                {'evidence_id': paragraph['evidence_ids'][0], 'support_evidence_ids': paragraph['evidence_ids'],
+                 'fact': paragraph['text'], 'source_kind': 'reviewed_judgment'}
+                for f in shared for paragraph in (f.get('paragraphs') or [f])
+            ]
         project.company_summary_package = package
         diagnostic = {
             "version": "company-summary-v1",
@@ -717,6 +753,13 @@ class CompanyReportAgent:
         }
         project.company_summary_diagnostic = diagnostic
         emit(trace_emit, "report", self.trace_agent, "公司摘要完整证据包已准备", json.dumps(diagnostic, ensure_ascii=False), status="done")
+        if shared:
+            text = summary_from_assessment(project, package, shared)
+            errors = summary_errors(text, package)
+            diagnostic.update(shared_assessment=True, judgment_ids=[f['id'] for f in shared],
+                              errors=errors, degraded=bool(errors),
+                              cited_evidence_ids=sorted(set(cited_evidence_ids(text))))
+            return text
         if not package["facts"]:
             diagnostic.update(degraded=True, errors=["没有主体匹配的摘要证据"])
             return fallback_company_summary(project, package)
@@ -739,7 +782,8 @@ class CompanyReportAgent:
             return previous['content']
         answer = ""
         try:
-            answer = normalize_company_summary(invoke(f"{self.report_kind}摘要 Agent", prompt, trace_emit))
+            answer = summary_with_assessment(normalize_company_summary(
+                invoke(f"{self.report_kind}摘要 Agent", prompt, trace_emit)), package)
             errors = summary_errors(answer, package)
             # A second free-form revision can introduce a different unsupported
             # relationship or absence claim. Rebuild from the same verified
@@ -790,6 +834,8 @@ class CompanyReportAgent:
                 f"只保留 `## {index}. {section_title}` 标题，并从本章任务中选择 2-4 个有证据支撑的小标题。"
                 "可使用一张表格，但只列已有事实，不为填满结构补写字段；每个判断须紧邻 E-ID。"
             )
+            if 2 <= index <= 10:
+                section_structure += "仅可使用这些小节名：" + "、".join(self.outline[index-1][1])
         else:
             few_shot = ""
             section_structure = (

@@ -81,6 +81,16 @@ def test_query_and_service_errors_do_not_try_every_credential(status):
     assert calls == ['first']
 
 
+def test_company_guard_does_not_try_second_tavily_credential_after_quota():
+    calls=[]
+    def post(url,**kwargs):
+        calls.append(key_from(kwargs))
+        return reply(402,{'detail':'insufficient quota'})
+    with pytest.raises(requests.HTTPError) as failure:
+        TavilyKeyPool(('first','second')).search({'query':'q'},post=post,stop_on_failure=True)
+    assert failure.value.response.status_code==402 and calls==['first']
+
+
 @pytest.mark.parametrize('error', [requests.Timeout, requests.ConnectionError])
 def test_network_errors_do_not_rotate_or_quarantine_credentials(error):
     pool = TavilyKeyPool(('first', 'second'))

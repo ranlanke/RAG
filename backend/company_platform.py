@@ -21,7 +21,7 @@ def failure_kind(payload):
     if not error:
         return ''
     text = json.dumps(error, ensure_ascii=False).lower()
-    if any(x in text for x in ('credit_balance_insufficient', '余额不足', '积分不足', 'quota_exceeded',
+    if re.search(r'\b402\b', text) or any(x in text for x in ('arrearage','credit_balance_insufficient', '余额不足', '积分不足', 'quota_exceeded',
                                 '配额已用完', '配额不足', 'insufficient_quota', 'insufficient_user_quota', '可用额度不足', 'quota exceeded',
                                 'quota exhausted', 'insufficient balance')):
         return 'quota_exceeded'
@@ -102,10 +102,14 @@ class CompanyPlatformAudit:
     def initialize(self, function, *args, **kwargs):
         try:
             self._last_cache_reused=False
-            return function(*args, **kwargs)
+            result=function(*args, **kwargs)
         except Exception as exc:
             self._transport_failure('initialize', {}, exc)
             raise
+        journal=getattr(self.project,'_company_flow_journal',None)
+        if journal is not None and self.attribute=='company_professional_platform_attempts':
+            journal.platform_initialization(self.provider,result[2] if not result[1] else '')
+        return result
 
     def _transport_failure(self, tool, arguments, exc):
         if self.enabled:

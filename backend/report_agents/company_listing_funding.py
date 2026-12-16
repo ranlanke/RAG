@@ -1,7 +1,8 @@
-"""Dated issuer listing facts and actual net proceeds from the same clause."""
+"""Dated issuer listing proceeds and completed debt issues from original disclosures."""
 import re
 from datetime import date
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from .company_evidence import document_pages, source_body
 from .company_text import OriginalTextView, match_text
@@ -9,6 +10,53 @@ from .company_text import OriginalTextView, match_text
 VERSION='company-listing-funding-v1-same-clause-actual-net'
 DAY=r'20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日'
 MONEY=r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
+_DEBT_CREDIT = re.compile(
+    r'(?:近日\s*[，,]\s*)?(?:本公司|公司)\s*(?:已\s*)?发行\s*了?\s*'
+    r'(?P<instrument>20\d{2}\s*年度\s*第[一二三四五六七八九十\d]+期\s*'
+    r'(?:科技创新债券|中期票据|超短期融资券|短期融资券|公司债券))\s*[，,]\s*'
+    r'(?:实际\s*)?发行总额\s*(?:为|是|[：:])?\s*(?P<currency>人民币)\s*'
+    rf'(?P<value>{MONEY})\s*(?P<unit>亿\s*元|万\s*元|元)\s*[，,；;]\s*'
+    rf'募集资金\s*已于\s*(?P<day>{DAY})\s*到账'
+)
+
+
+def debt_funding_events(source,target,base,as_of):
+    """Admit an issuer's actual issuance only with a dated credit confirmation."""
+    from .company_assessment_sources import assessment_source_context
+    from .company_governance import get
+    from .company_risk_register import iso_date, publication_date
+
+    title=''.join(str(get(source,'title') or '').split())
+    if not as_of or not re.search(r'发行(?:结果|情况)(?:的)?公告',title):
+        return []
+    context=assessment_source_context(source,target)
+    if not context['usable'] or context['platform']:
+        return []
+    raw,_=source_body(source)
+    published=publication_date(source,raw) or iso_date(urlsplit(str(get(source,'url') or '')).path)
+    if published and published>as_of:
+        return []
+    records=[]
+    for page in context['pages']:
+        view=OriginalTextView(page['text'])
+        for event in _DEBT_CREDIT.finditer(view.text):
+            lead=re.split(r'[。；;]',view.text[max(0,event.start()-160):event.start()])[-1]
+            dt=iso_date(event['day'])
+            if (re.search(r'附属公司|子公司|预计|假设|拟|尚未',lead) or not dt
+                    or dt>as_of or event['instrument'][:4]!=dt[:4]
+                    or Decimal(event['value'].replace(',',''))<=0):
+                continue
+            quote=view.quote(*event.span())
+            if not quote or quote not in raw:
+                continue
+            records.append({**base,'entity':target,'kind':'event','event_type':'外部融资',
+                'status':'发行完成且公告确认到账','period':dt,'funding_date':dt,
+                'fact':quote,'evidence_quote':quote,'original_offset':raw.find(quote),
+                'page':page['page'],'pages':[page['page']] if page['page'] is not None else [],
+                'instrument':''.join(event['instrument'].split()),'value':event['value'],
+                'currency':event['currency'],'unit':''.join(event['unit'].split()),'native_debt_funding':True,
+                'mode':'发行总额与到账日期按原公告列示；发行总额不当作扣除费用后的募集净额。'})
+    return records
 
 
 def listing_funding_events(source,target,base,as_of):

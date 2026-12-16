@@ -7,6 +7,8 @@ import os
 import re
 from datetime import datetime
 
+from company_flow_state import BALANCE_STOPS, CHECKPOINT_SCOPE_STOP, MODEL_STOPS_REQUIRING_REVIEW, CompanyFlowLimit
+
 
 STAGES = {
     'init': '初始化', 'planning': '研究规划', 'web_search': '在线检索',
@@ -20,6 +22,31 @@ REPORT_TYPES = {'desktop_report', 'proposal'}
 RUN_NOTICE = ('继续或重跑会重新检查已存资料与成果，只有符合当前规则的阶段才可能复用；'
               '不保证从失败位置直接接续，缺失或失效的环节会重新执行，可能再次联网或调用付费模型。'
               '已有报告记录不会被此次操作删除。')
+COMPANY_REVIEW_STOPS = MODEL_STOPS_REQUIRING_REVIEW | {
+    'company_flow_chapter_calls_limit', 'company_flow_chapter_tokens_limit',
+    'company_flow_prompt_chars_limit', 'company_flow_uncertain_platform_request',
+    'company_flow_uncertain_web_request',
+    CHECKPOINT_SCOPE_STOP,
+}
+
+
+def company_pause_trace_event(exc):
+    code = str(exc)
+    if not isinstance(exc, CompanyFlowLimit) or code not in COMPANY_REVIEW_STOPS:
+        return None
+    chapter = getattr(exc, 'chapter', None)
+    return {'type': 'trace_step', 'stage': 'workflow', 'agent': 'workflow',
+            'label': '公司报告暂停', 'detail': exc.pause_message,
+            'timestamp': datetime.utcnow().isoformat(), 'status': 'paused',
+            'company_stop_code': code,
+            **({'company_stop_chapter': chapter} if type(chapter) is int and 1 <= chapter <= 14 else {})}
+
+
+def current_workflow_events(trace):
+    events = [event for event in trace if isinstance(event, dict)]
+    start = next((i for i in range(len(events)-1, -1, -1)
+                  if events[i].get('stage') == 'init' and events[i].get('status') == 'running'), 0)
+    return events[start:]
 
 
 def metadata(row):
@@ -55,10 +82,7 @@ def failure_reason(text):
 
 
 def workflow_context(trace, artifacts):
-    events = [event for event in trace if isinstance(event, dict)]
-    starts = [i for i, event in enumerate(events) if event.get('stage') == 'init' and event.get('status') == 'running']
-    if starts:
-        events = events[starts[-1]:]
+    events = current_workflow_events(trace)
     error = next((event for event in reversed(events) if event.get('status') in {'error', 'failed'}), {})
     stage = next((event.get('current_stage') or event.get('stage') for event in reversed(events)
                   if (event.get('current_stage') or event.get('stage')) in STAGES), '')
@@ -98,6 +122,27 @@ def build_recovery(project, sources, artifacts, trace, *, running=False, artifac
             'actions': [] if running else [{'kind': 'run', 'label': '继续任务' if resume else '重新执行',
                 'description': run_notice}],
         })
+        if paused and getattr(project, 'target_type', None) == 'company':
+            event = next((event for event in reversed(current_workflow_events(trace))
+                          if event.get('status') in {'paused', 'failed', 'error'}), {})
+            code = event.get('company_stop_code')
+            if event.get('status') == 'paused' and isinstance(code, str) and code in COMPANY_REVIEW_STOPS:
+                limit = CompanyFlowLimit(code)
+                number = event.get('company_stop_chapter')
+                if type(number) is int and 1 <= number <= 14:
+                    limit.chapter = number
+                issue = result['issues'][-1]
+                issue.update(reason=limit.pause_message, reason_code=code)
+                if code in BALANCE_STOPS:
+                    issue['advice'] = '恢复对应账户余额或额度后，再从当前任务继续。'
+                    issue['actions'] = [] if running else [{'kind': 'run', 'label': '充值后继续',
+                                                             'description': issue['advice']}]
+                else:
+                    issue['advice'] = '可先查看已保存成果，请管理员根据暂停原因核对处理范围或历史请求。'
+                    issue['actions'] = []
+                report = newest([row for row in saved_text if row.artifact_type == 'desktop_report'])
+                if report:
+                    issue['actions'].append({'kind': 'download', 'label': '下载已保存报告', 'artifact_id': report.id})
     failed_sources = [row for row in sources if (isinstance(row.source_metadata, dict) and row.source_metadata.get('extraction_status') == 'failed')]
     if failed_sources:
         result['issues'].append({

@@ -4,7 +4,7 @@ import re
 from io import BytesIO
 
 from pypdf import PdfReader
-from company_ocr import native_text_issue, enrich_pdf_pages
+from company_ocr import native_text_issue, enrich_pdf_pages, recover_pdf_character_map
 from company_charts import extract_survey_charts
 
 TABLES_VERSION='company-native-tables-v2-accounting-and-operating'
@@ -36,6 +36,7 @@ def extract_company_pdf(payload):
             except Exception:pass
         pages.append(record)
         used+=len(text)
+    recovered_native=recover_pdf_character_map(payload,pages)
     ocr=enrich_pdf_pages(payload,pages)
     needs_ocr=ocr['pending_pages']
     # OCR can add characters to an originally empty scan. Apply the body
@@ -50,6 +51,7 @@ def extract_company_pdf(payload):
     table_status=extract_business_tables(payload,pages)
     accounting_status=extract_accounting_tables(payload,pages)
     management_status=extract_management_tables(payload,pages)
+    share_payment_status=extract_share_payment_tables(payload,pages)
     judicial_status=extract_judicial_tables(payload,pages)
     chart_status=extract_survey_charts(payload,pages)
     from company_pdf_reading_order import recover_comparison_pages
@@ -63,8 +65,10 @@ def extract_company_pdf(payload):
                                    'omitted_pages':len(reader.pages)-len(pages),'needs_ocr_pages':needs_ocr,
                                    'ocr_content_budget_omitted_pages':budget_omitted,
                                    'complete':len(pages)==len(reader.pages) and not needs_ocr,'ocr':ocr,
+                                   'native_decoder_recovered_pages':recovered_native,
                                    'table_version':TABLES_VERSION,'business_tables':table_status,
                                    'accounting_tables':accounting_status,'management_tables':management_status,
+                                   'share_payment_tables':share_payment_status,
                                    'judicial_tables':judicial_status,'survey_charts':chart_status,
                                    'comparison_tables':comparison_status}}
 
@@ -119,6 +123,15 @@ def extract_judicial_tables(payload,pages):
         if all(s in text for s in ('涉案金额','预计负债','进展')):
             selected.update((p['page'],p['page']+1))
     return _extract_grids(payload,pages,selected,'COMPANY_PDF_JUDICIAL_MAX_PAGES')
+
+
+def extract_share_payment_tables(payload,pages):
+    selected=[]
+    for page in pages:
+        text=compact_page(page)
+        if all(label in text for label in ('授予对象类别','本期授予','本期解锁','本期失效')):
+            selected.append(page['page'])
+    return _extract_grids(payload,pages,selected,'COMPANY_PDF_SHARE_PAYMENT_MAX_PAGES')
 
 
 def _extract_grids(payload,pages,selected,limit_name):

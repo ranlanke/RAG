@@ -28,7 +28,7 @@ from company_catalog import (AUDIO_FORMATS, VIDEO_FORMATS, CONFIDENTIALITY_LABEL
                              normalize_confidentiality, shared_experience, effective_acl, locked_scalar)
 from company_file_operations import (file_lock, operation_id, operation_hash, replay, copy_title,
                                      upload_family, version_title, latest_document_ids)
-from database import SessionLocal
+from database import SessionLocal, startup_database_mode
 from models import User
 from company_audit import record, snapshot, mark_modified, history, remove_event, purge_expired
 from company_collections import EXPERIENCE_CATEGORIES, KNOWLEDGE_SCOPES, in_scope, is_personal
@@ -98,6 +98,8 @@ def schedule_document(doc_id):
 @workspace_router.on_event('startup')
 async def resume_ingestion():
     global scanner, recycle_scanner, audit_scanner
+    if startup_database_mode() == "verify":
+        return
     from database import engine
     ensure_company_schema(engine)
     from company_recycle import initialize, purge_due

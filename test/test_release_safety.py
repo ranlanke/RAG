@@ -4,7 +4,7 @@ from pathlib import Path
 import threading
 from types import SimpleNamespace
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine
@@ -205,6 +205,117 @@ def test_restart_recovers_a_recent_interrupted_job(site):
         db.get(ResearchProject,1).status='report_generating';db.commit()
     assert api.recover_stale_research_projects()==1
     with site.db() as db:assert db.get(ResearchProject,1).status=='paused'
+
+
+def test_postgresql_admission_claim_is_held_until_worker_finishes(monkeypatch):
+    active={}
+    connections=[]
+    project=123
+
+    class Connection:
+        def __init__(self):
+            connections.append(self)
+            self.closed=False
+
+        def execute(self,statement,params):
+            key=(params['scope'],params['project'])
+            if 'pg_try_advisory_lock' in str(statement):
+                acquired=key not in active
+                if acquired:
+                    active[key]=self
+                return SimpleNamespace(scalar_one=lambda: acquired)
+            assert 'pg_advisory_unlock' in str(statement) and active.pop(key) is self
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            self.closed=True
+
+    store=SimpleNamespace(dialect=SimpleNamespace(name='postgresql'),connect=Connection)
+    first={'RUNNING_PROJECT_IDS':set(),'RUNNING_PROJECT_OWNERS':{},'RUNNING_PROJECT_DB_LOCKS':{}}
+    other={'RUNNING_PROJECT_IDS':set(),'RUNNING_PROJECT_OWNERS':{},'RUNNING_PROJECT_DB_LOCKS':{}}
+
+    def worker_state(state):
+        for key,value in state.items():
+            monkeypatch.setattr(api,key,value)
+
+    worker_state(first)
+    assert api._mark_project_running(project,1,store)
+    assert not api._mark_project_running(project,1,store) and len(connections)==1
+    worker_state(other)
+    with pytest.raises(HTTPException) as busy:
+        api._mark_project_running(project,1,store)
+    assert busy.value.status_code==409 and connections[-1].closed and not other['RUNNING_PROJECT_IDS']
+    worker_state(first)
+    api._unmark_project_running(project)
+    assert connections[0].closed and not active
+    worker_state(other)
+    assert api._mark_project_running(project,1,store)
+    api._unmark_project_running(project)
+    assert not active
+
+
+def test_startup_recovery_skips_a_live_or_just_completed_remote_workflow(monkeypatch):
+    remote=SimpleNamespace(id=1,status='report_generating')
+    completed=SimpleNamespace(id=2,status='report_generating')
+    interrupted=SimpleNamespace(id=3,status='report_generating',updated_at=None)
+    rows=[remote,completed,interrupted]
+    refreshed=[]
+
+    def execute(statement,params):
+        assert 'pg_try_advisory_xact_lock' in str(statement)
+        assert params['scope']==api.RESEARCH_RUN_LOCK_NAMESPACE
+        return SimpleNamespace(scalar_one=lambda:params['project']!=remote.id)
+
+    def refresh(project):
+        refreshed.append(project.id)
+        if project is completed:
+            project.status='completed'
+
+    session=SimpleNamespace(query=lambda *args:SimpleNamespace(filter=lambda *args:SimpleNamespace(all=lambda:rows)),
+        get_bind=lambda:SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+        execute=execute,refresh=refresh,commit=lambda:None,rollback=lambda:None,close=lambda:None)
+    monkeypatch.setattr(api,'SessionLocal',lambda:session)
+    assert api.recover_stale_research_projects()==1
+    assert remote.status=='report_generating' and completed.status=='completed'
+    assert interrupted.status=='paused' and refreshed==[2,3]
+
+
+def test_visible_running_projects_reads_only_matching_local_and_database_leases(monkeypatch):
+    monkeypatch.setattr(api,'RUNNING_PROJECT_IDS',{1})
+    queries=[]
+
+    def execute(statement,params):
+        sql=str(statement)
+        assert 'pg_locks' in sql and 'current_database()' in sql and 'objsubid=2' in sql and 'granted' in sql
+        assert params['scope']==api.RESEARCH_RUN_LOCK_NAMESPACE
+        queries.append(1)
+        return SimpleNamespace(scalars=lambda:iter([2,99]))
+
+    db=SimpleNamespace(get_bind=lambda:SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),execute=execute)
+    assert api._visible_running_projects([1],db)=={1} and not queries
+    assert api._visible_running_projects([1,2,3],db)=={1,2} and len(queries)==1
+
+
+def test_project_task_reads_show_remote_lease_without_falsely_pausing(site,monkeypatch):
+    with site.db() as db:
+        db.get(ResearchProject,1).status='report_generating'
+        db.commit()
+
+    monkeypatch.setattr(api,'_visible_running_projects',lambda project_ids,db:set(project_ids)&{1})
+    headers=site.headers['owner']
+    for route in ('/research/projects/1','/research/projects/1/progress','/research/projects/1/detail'):
+        result=site.client.get(route,headers=headers)
+        assert result.status_code==200
+        project=result.json().get('project',result.json())
+        assert project['is_running'] and project['state_label']=='进行中 · 报告生成'
+    overview=site.client.get('/research/projects',headers=headers).json()
+    assert overview['summary']['running']==1 and overview['projects'][0]['is_running']
+    response=site.client.post('/research/projects/1/pause',headers=headers)
+    assert response.status_code==409
+    with site.db() as db:
+        assert db.get(ResearchProject,1).status=='report_generating'
 
 
 def test_existing_parent_records_are_checked_without_loading_text(site,monkeypatch):

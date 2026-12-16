@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import unicodedata
+from contextlib import closing
 from importlib.metadata import version
 from io import BytesIO
 
@@ -72,6 +73,37 @@ def native_text_issue(text):
     if len(unexpected) >= 12 and len(set(unexpected)) >= 3:
         return 'mixed_script_character_map'
     return ''
+
+
+def recover_pdf_character_map(payload, pages):
+    """Try a second native decoder before OCR on a damaged text layer."""
+    damaged = [page for page in pages if page.get('native_text_issue') in {
+        'mixed_script_character_map', 'broken_character_map'}]
+    if not damaged or not _pdfium_lock.acquire(timeout=5):
+        return []
+    recovered = []
+    try:
+        import pypdfium2 as pdfium
+
+        with pdfium.PdfDocument(payload) as document:
+            for record in damaged:
+                try:
+                    with closing(document[record['page']-1]) as page, closing(page.get_textpage()) as textpage:
+                        text = textpage.get_text_bounded().replace('\x00', '').strip()
+                except (RuntimeError, ValueError, IndexError):
+                    continue
+                if native_text_issue(text):
+                    continue
+                record['text'] = text
+                record['text_origin'] = 'embedded_pdf_text_pdfium'
+                record['native_decoder_issue'] = record.pop('native_text_issue')
+                record.pop('layout_text', None)
+                recovered.append(record['page'])
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
+    finally:
+        _pdfium_lock.release()
+    return recovered
 
 
 def _recognize(image):

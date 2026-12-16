@@ -7,7 +7,9 @@ import pytest
 from report_agents.company_editorial import (
     build_editorial_package,parse_proposal,prose_errors,proposal_prompt,package_errors,
 )
-from test_company_editorial import record,proposal,invoke_for,OUTLINE,assert_semantic_rejected
+from test_company_editorial import (
+    OUTLINE, assert_semantic_rejected, invoke_for, legacy_batch_review, proposal, record,
+)
 
 
 @pytest.mark.parametrize('empty',['“”','“  ”','「」','『\n』','《 》'])

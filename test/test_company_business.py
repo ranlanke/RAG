@@ -136,7 +136,7 @@ def test_margin_continuation_on_next_physical_page_keeps_product_dimension():
 def test_margin_join_requires_same_unit_period_entity_and_amount():
     name='青禾食品有限公司';p=financial_page();p['tables'].append(margin_table(value='130.00'))
     t=render_business(package(name,business_source(name,pages=[p])))
-    revenue=t.split('### 生产与销售')[0]
+    revenue=t.split('**生产与销售')[0]
     assert '毛利率25.00%' not in revenue
 
 
@@ -339,7 +339,7 @@ def test_conflicting_margin_values_not_silently_chosen_for_revenue_join():
     name='青禾食品有限公司';p=financial_page();p['tables'].append(margin_table(margin='25.00%'));q=financial_page();q['tables'].append(margin_table(margin='18.00%'))
     t=render_business(package(name,business_source(name,i=1,pages=[p]),business_source(name,i=2,pages=[q])))
     assert '25.00%' in t and '18.00%' in t and '来源差异待核' in t
-    assert '毛利率25.00%' not in t.split('### 生产与销售')[0]
+    assert '毛利率25.00%' not in t.split('**生产与销售')[0]
 
 
 def test_literal_issuer_factory_update_not_inferred_from_wiki_or_forecast():

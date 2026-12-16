@@ -73,6 +73,11 @@ VISUAL_EVIDENCE_RULES = """
 """
 
 
+COMPANY_VISUAL_EVIDENCE_RULES = (
+    '相关图表和图片出处并入所属小节或证据表。仅在图片及图注能支持判断时采用，'
+    '保留可核对的来源。不要独立撰写视觉证据说明。')
+
+
 PROPOSAL_PROMPT = """
 请扮演咨询项目建议书总监，基于桌面研究报告和风险研判，生成可直接给客户沟通的项目建议书。
 
@@ -719,7 +724,7 @@ def build_section_prompt(
 
 {GLOBAL_REPORT_RULES}
 
-{VISUAL_EVIDENCE_RULES}
+{COMPANY_VISUAL_EVIDENCE_RULES if project_target_type == 'company' else VISUAL_EVIDENCE_RULES}
 
 {scope_rules}
 
@@ -765,9 +770,10 @@ def build_editor_prompt(
 
 {GLOBAL_REPORT_RULES}
 
-{VISUAL_EVIDENCE_RULES}
+{COMPANY_VISUAL_EVIDENCE_RULES if project.target_type == 'company' else VISUAL_EVIDENCE_RULES}
 
 {EDITOR_RULES}
+{'公司研究章只使用模板规定的小节。将集中待核验清单归入第14章，正文保留实际影响判断的证据限制。' if project.target_type == 'company' else ''}
 
 参考交付风格：
 {REFERENCE_REPORT_STYLE}

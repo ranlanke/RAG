@@ -14,6 +14,13 @@ from report_agents.company_information_usage import information_records
 from report_agents.company_report_agent import COMPANY_REPORT_OUTLINE as OUTLINE
 
 
+@pytest.fixture(autouse=True)
+def legacy_batch_review(monkeypatch):
+    # These write/audit fixtures exercise the retained batch review protocol.
+    # The default semantic protocol has independent coverage.
+    monkeypatch.setenv('COMPANY_EDITORIAL_REVIEW_MODE','legacy')
+
+
 def record(i='I-a',text='青禾食品公司披露本期已交付产品，计划新增产线尚未完成。',chapter=6,**ctx):
     return {'information_id':i,'text':text,'context':{'entity':'青禾食品公司','scope':'target_direct',**ctx},
             'decision':{'status':'use','chapter':chapter,'aspect':OUTLINE[chapter-1][1][0],
@@ -361,6 +368,7 @@ def test_only_successful_content_integrity_render_and_layout_can_mark_ready():
     assert finalize_export(m,c,{'docx_render_status':'passed'})['company_delivery_contract']['delivery_ready']
     assert not finalize_export(m,c,{'docx_render_status':'unavailable'})['company_delivery_contract']['delivery_ready']
     assert finalize_export({**m,'quality_warning':'旧闸门发现内容问题'},c,{'docx_render_status':'passed'})['delivery_status']=='review_draft'
+    assert finalize_export({**m,'requires_human_review':True},c,{'docx_render_status':'passed'})['delivery_status']=='review_draft'
     assert finalize_export({},c,{'docx_render_status':'passed'})['delivery_status']=='review_draft'
 
 
@@ -502,7 +510,7 @@ def test_recovered_native_sources_are_indexed_even_if_cleaning_is_empty():
     project=SimpleNamespace(target_name=target,target_type='company',sources=[],company_source_review_package={'facts':[fact]})
     text='## 6. 主营业务\n具体交付披露。['+eid+']\n\n## 13. 信息来源\n\n## 14. 后续研究建议'
     result=workflow._append_report_evidence_index(project,text,'{"facts":[]}')
-    assert url in result and '已纳入章节证据包的唯一来源：1' in result
+    assert url in result and '涉及1个规范化来源定位' in result
 
 
 def test_final_editorial_receipts_are_rechecked_instead_of_trusting_green_counts():
@@ -545,7 +553,7 @@ def test_question_specific_followup_separates_incentives_and_organization():
     assert '部门' in question_materials(4,'组织架构合理性')
     project,_=good_contract_project();text=followup_chapter(project,OUTLINE)
     assert '未来' not in text or '本轮未开展' in text
-    assert text.strip()=='## 14. '+OUTLINE[13][0]
+    assert text.strip()=='## 14. '+OUTLINE[13][0]+'\n\n本轮未形成可列出的后续研究事项。'
     assert '每章最多' not in text
 
 
@@ -613,8 +621,11 @@ def test_excluded_original_cannot_reappear_in_body_as_an_accepted_claim():
     assert any('排除清单与实际正文出现冲突' in e for e in assess_delivery(project,text)['errors'])
 
 
-def test_save_entry_point_rechecks_content_even_with_green_export_and_cached_contract(monkeypatch):
+@pytest.mark.parametrize('failure', ['content', 'layout'])
+def test_save_entry_point_labels_unready_word_and_clears_stale_exports(monkeypatch, failure):
+    from io import BytesIO
     from unittest.mock import Mock
+    from zipfile import ZipFile
     import research_workflow,report_knowledge
     from research_workflow import ResearchWorkflow
     from report_agents import company_delivery_contract as contract
@@ -623,18 +634,32 @@ def test_save_entry_point_rechecks_content_even_with_green_export_and_cached_con
     workflow=ResearchWorkflow.__new__(ResearchWorkflow);database=Mock()
     database.query.return_value.filter.return_value.order_by.return_value.first.return_value=None
     monkeypatch.setattr(research_workflow.research_store,'put_text',lambda *a,**kw:'text/key')
-    monkeypatch.setattr(research_workflow.research_store,'put_bytes',lambda *a,**kw:'bytes/key')
+    saved={}
+    def put_bytes(key,payload,*_args,**_kwargs):
+        saved[key]=payload
+        return key
+    monkeypatch.setattr(research_workflow.research_store,'put_bytes',put_bytes)
     monkeypatch.setattr(report_knowledge,'sync_report_safely',lambda *a:None)
     monkeypatch.setattr(contract,'validate_docx',lambda *a:{'docx_integrity_status':'passed'})
-    monkeypatch.setattr(contract,'audit_pdf_layout',lambda *a:{'docx_layout_status':'passed'})
+    monkeypatch.setattr(contract,'audit_pdf_layout',lambda *a:{'docx_layout_status':'failed' if failure=='layout' else 'passed'})
     monkeypatch.setattr(workflow,'_select_report_outline',lambda *a:OUTLINE)
     monkeypatch.setattr(workflow,'_render_docx_quality',lambda *a:({'docx_render_status':'passed'},b'%PDF-test'))
-    def reject(*a):raise RuntimeError('原件引用定位失败')
+    def reject(*a):
+        if failure=='content':
+            raise RuntimeError('原件引用定位失败')
     monkeypatch.setattr(workflow,'_validate_delivery_report',reject)
-    artifact=workflow.save_artifact(database,project,'desktop_report','公司研究',text)
+    artifact=workflow.save_artifact(database,project,'desktop_report','公司研究',text,{
+        'delivery_bundle_object_key':'stale.zip','default_download_format':'zip','pdf_object_key':'stale.pdf'})
     meta=artifact.artifact_metadata
     assert meta['delivery_status']=='review_draft' and not meta['company_delivery_contract']['delivery_ready'],meta
-    assert '原件引用定位失败' in meta['quality_warning']
+    assert ('原件引用定位失败' if failure=='content' else 'docx_layout_not_passed') in meta['quality_warning']
+    assert meta['default_download_format']=='docx' and 'delivery_bundle_object_key' not in meta
+    if failure=='layout':
+        assert 'pdf_object_key' not in meta
+    else:
+        assert saved[meta['pdf_object_key']]==b'%PDF-test'
+    with ZipFile(BytesIO(saved[meta['docx_object_key']])) as word:
+        assert '自动生成初稿，需人工复核'.encode() in word.read('word/footer1.xml')
 
 
 def test_gap_plans_do_not_turn_structure_labels_into_company_events():
@@ -680,6 +705,7 @@ def test_gap_repair_is_idempotent_and_empty_score_reasons_do_not_claim_records_e
 
 def test_gap_feedback_does_not_rewrite_accepted_facts_in_the_same_chapter(monkeypatch):
     import report_agents.company_editorial as editor
+    from report_agents import company_delivery_contract
     from research_workflow import ResearchWorkflow
     project,text=good_contract_project();workflow=ResearchWorkflow.__new__(ResearchWorkflow)
     calls=[]
@@ -690,8 +716,16 @@ def test_gap_feedback_does_not_rewrite_accepted_facts_in_the_same_chapter(monkey
     monkeypatch.setattr(editor,'document_review',review)
     monkeypatch.setattr(editor,'build_editorial_package',lambda *a,**kw:pytest.fail('Gap feedback must not rewrite accepted source facts'))
     monkeypatch.setattr(workflow,'_append_report_evidence_index',lambda project,report,*a,**kw:report)
+    fill=company_delivery_contract.fill_evidence_gaps
+    action='补查最新一期登记股东名册并复核持股比例。'
+    def refresh_gap(sections,*args,**kwargs):
+        updated=fill(sections,*args,**kwargs)
+        updated[2]+='\n\n'+action
+        return updated
+    monkeypatch.setattr(company_delivery_contract,'fill_evidence_gaps',refresh_gap)
     result,meta=workflow._prepare_company_delivery(project,text)
     assert len(calls)==2 and meta['company_delivery_contract']['status']=='passed'
+    assert action in result
     assert all(f['text'] in result for f in project.company_editorial_package['findings'])
 
 
@@ -733,6 +767,152 @@ def test_pending_other_batch_does_not_skip_review_of_adopted_reader_text(monkeyp
     assert calls==[1] and metadata['company_document_review']['status']=='passed'
     assert metadata['company_delivery_contract']['delivery_ready'] is False
     assert all(f['text'] in result for f in project.company_editorial_package['findings'])
+
+
+@pytest.mark.parametrize('issue',[
+    {'message':'审稿未返回章节定位'},
+    {'chapter':1,'message':'定位未完成','unresolved_locator':True},
+    {'chapter':8,'quote':'原文已归档的另一段','message':'校对资料范围'},
+])
+def test_final_review_stops_when_it_has_no_automatic_repair_target(monkeypatch, issue):
+    from report_agents import company_delivery_contract, company_delivery_review
+    from research_workflow import ResearchWorkflow
+
+    project,text=good_contract_project()
+    project._company_flow_journal=SimpleNamespace(protect_model_calls=True,data={})
+    calls=[]
+
+    def review(project,sections,editorial,invoke,**kwargs):
+        calls.append(sections)
+        return {'status':'failed','issues':[issue]}
+
+    monkeypatch.setattr(company_delivery_review,'review_delivery_delta',review)
+    monkeypatch.setattr(company_delivery_contract,'fill_evidence_gaps',lambda sections,*args,**kwargs:sections)
+    workflow=ResearchWorkflow.__new__(ResearchWorkflow)
+    monkeypatch.setattr(workflow,'_append_report_evidence_index',lambda project,report,*args,**kwargs:report)
+    result,metadata=workflow._prepare_company_delivery(project,text)
+    receipt=metadata['company_document_review']
+    assert len(calls)==1
+    assert receipt['issues']==[issue] and receipt['status']=='failed'
+    assert all(f['text'] in result for f in project.company_editorial_package['findings'])
+    assert not metadata['company_delivery_contract']['delivery_ready']
+
+
+@pytest.mark.parametrize('protected',[False,True])
+def test_document_review_receives_the_exported_reader_text(monkeypatch, protected):
+    from report_agents import company_delivery_review, company_editorial, company_reader_format
+    from report_agents.company_delivery_contract import report_hash, split_sections
+    from research_workflow import ResearchWorkflow
+
+    project,text=good_contract_project()
+    project.company_flow_version='test-chapter-flow'
+    if protected:
+        from types import SimpleNamespace
+        project._company_flow_journal=SimpleNamespace(protect_model_calls=True,data={})
+    reviewed=[]
+    addition='本节增加可追溯的董事会决议说明。'
+    def project_reader(report, **kwargs):
+        sections=split_sections(report)
+        return report.replace(sections[2],sections[2]+'\n\n'+addition,1),{}
+    def review(project, sections, editorial, invoke, **kwargs):
+        reviewed.append(sections)
+        return {'status':'passed','issues':[]}
+    monkeypatch.setattr(company_reader_format,'reading_projection',project_reader)
+    monkeypatch.setattr(company_editorial,'document_review',review)
+    monkeypatch.setattr(company_delivery_review,'review_delivery_delta',review)
+    report,metadata=ResearchWorkflow.__new__(ResearchWorkflow)._prepare_company_delivery(project,text)
+    assert addition in report and addition not in project.company_audited_report
+    assert reviewed==[split_sections(report)]
+    receipt=metadata['company_document_review']
+    assert receipt['audited_report_sha256']==receipt['report_sha256']==report_hash(report)
+
+
+def test_delivery_diagnostics_identify_only_the_blocks_that_need_reconciliation():
+    from html import escape
+    from types import SimpleNamespace
+
+    from report_agents.company_delivery_contract import assess_delivery
+
+    unchanged='年报披露了报告期的董事会成员。'
+    archived='曾披露由关联交易委员会执行相关工作。'
+    missing='披露的股东表缺少列示管理层的任期。'
+    finding={'chapter':2,'finding_id':'F-governance','information_ids':[],
+             'text':'\n\n'.join((unchanged,archived,missing))}
+    project=SimpleNamespace(target_name='样本公司',
+        company_editorial_package={'findings':[finding]},
+        company_reader_excerpts={2:[archived]},company_chapter_appendix_html='<pre>'+escape(archived)+'</pre>')
+    result=assess_delivery(project,'## 2. 主体\n\n'+unchanged)
+    assert result['unconfirmed_editorial_findings']==[{
+        'finding_id':'F-governance','chapter':2,'unchanged_blocks':1,
+        'archived_prior_blocks':1,'unlocated_blocks':1}]
+    assert '核对通过的段落在最终正文中丢失或被改写：F-governance' in result['errors']
+
+
+def test_delivery_reconciles_only_exact_source_excerpt_relocation():
+    from html import escape
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery
+
+    before='董事会披露三名董事出席。'
+    excerpt='据原文披露：「实际出席会议董事三名。」[E-123456ABCDEF]'
+    after='董事会另披露一名董事请假。'
+    ordered='\n\n'.join((before,excerpt,after))
+    project=SimpleNamespace(target_name='样本公司',
+        company_editorial_package={'findings':[{'chapter':2,'finding_id':'F-mixed','information_ids':[],
+                                               'text':ordered}]},
+        company_reader_excerpts={2:[excerpt]},company_chapter_appendix_html='<pre>'+escape(excerpt)+'</pre>')
+    body='## 2. 主体\n\n'
+    assert not assess_delivery(project,body+before+'\n\n'+after)['unconfirmed_editorial_findings']
+    assert assess_delivery(project,body+after+'\n\n'+before)['unconfirmed_editorial_findings']
+    assert assess_delivery(project,body+before.replace('三名','五名')+'\n\n'+after)['unconfirmed_editorial_findings']
+    finding=project.company_editorial_package['findings'][0]
+    finding['text']=ordered.replace('[E-123456ABCDEF]','')
+    finding['evidence_ids']=['E-123456ABCDEF']
+    assert not assess_delivery(project,body+before+'\n\n'+after)['unconfirmed_editorial_findings']
+    finding['evidence_ids']=['E-000000000000']
+    assert assess_delivery(project,body+before+'\n\n'+after)['unconfirmed_editorial_findings']
+    finding['evidence_ids']=['E-123456ABCDEF']
+    project.company_chapter_appendix_html=''
+    assert assess_delivery(project,body+before+'\n\n'+after)['unconfirmed_editorial_findings']
+
+
+def test_delivery_matches_decoded_appendix_text_in_the_correct_chapter():
+    from html import escape
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery
+    from report_agents.company_reader_format import excerpt_appendix
+
+    excerpt = '据原文披露：「“A & B”召开会议，原记录标注 \"已审\"。」[E-123456ABCDEF]'
+    project = SimpleNamespace(target_name='样本公司', company_reader_excerpts={2: [excerpt]})
+    report = '## 2. 主体'
+    missing = '终稿移出的原件摘录未完整保存在章节证据附件'
+    project.company_chapter_appendix_html = excerpt_appendix({2: [excerpt]}).replace('&quot;', '&#34;')
+    assert missing not in assess_delivery(project, report)['errors']
+    project.company_chapter_appendix_html = project.company_chapter_appendix_html.replace(
+        'id="excerpts-2"', 'id="governance-excerpts-2"')
+    assert missing not in assess_delivery(project, report)['errors']
+    for appendix in (excerpt_appendix({7: [excerpt]}),
+                     excerpt_appendix({2: [excerpt.replace('已审', '待审')]}),
+                     f'<section id="excerpts-2"><p>{escape(excerpt)}</p></section>',
+                     f'<section id="excerpts-2"><pre><span>{escape(excerpt)}</span></pre></section>'):
+        project.company_chapter_appendix_html = appendix
+        assert missing in assess_delivery(project, report)['errors']
+
+
+def test_delivery_leaves_authored_finding_pending_if_only_old_version_is_in_annex():
+    from html import escape
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery
+
+    statement='归母净利润的变化取决于合并范围及报告期间。[E-123456ABCDEF]'
+    project=SimpleNamespace(target_name='样本公司',
+        company_editorial_package={'findings':[{'chapter':6,'finding_id':'F-authored','information_ids':[],
+                                               'text':statement}]},
+        company_reader_excerpts={6:[statement]},company_chapter_appendix_html='<pre>'+escape(statement)+'</pre>')
+    result=assess_delivery(project,'## 6. 关键经营数据\n\n原文待复核。')
+    assert result['unconfirmed_editorial_findings']==[{
+        'finding_id':'F-authored','chapter':6,'unchanged_blocks':0,
+        'archived_prior_blocks':1,'unlocated_blocks':0}]
 
 
 def test_located_fact_feedback_reuses_unaffected_batch_in_the_same_chapter():

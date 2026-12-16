@@ -8,6 +8,7 @@ ROLE_VERSION = "20261019_invited_accounts_v2_roles"
 SECURITY_VERSION = "20261020_account_security_v3"
 PROFILE_VERSION = "20261020_account_profiles_audits_v4"
 VERSION = "20261020_account_archives_v5"
+ACCOUNT_SCHEMA_VERSIONS = (BASE_VERSION, ROLE_VERSION, SECURITY_VERSION, PROFILE_VERSION, VERSION)
 
 
 def migrate_accounts(engine):

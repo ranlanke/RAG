@@ -17,7 +17,7 @@ import research_api as research_api_module
 import company_knowledge as company_knowledge_module
 import research_workflow as research_workflow_module
 import industry_research as industry_research_module
-from database import init_db
+from database import init_db, require_existing_schema, startup_database_mode
 from runtime_version import create_version_router
 try:
     # Preserve the deployed optional source-review component's version marker.
@@ -47,6 +47,9 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def _startup_init_db():
+        if startup_database_mode() == "verify":
+            require_existing_schema()
+            return
         init_db()
         # Workflows run in process-local threads. If the development server is
         # restarted, their database status otherwise remains "generating"

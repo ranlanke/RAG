@@ -73,7 +73,7 @@ class TavilyKeyPool:
         self._blocked = {}
         self._wrap_recheck_after = 0.0
 
-    def search(self, params, *, timeout=30, post=None):
+    def search(self, params, *, timeout=30, post=None, stop_on_failure=False):
         """Try eligible keys, with one bounded first-key recheck on wraparound."""
         attempted = set()
         attempt_sequence = []
@@ -145,6 +145,8 @@ class TavilyKeyPool:
                         self._cursor = (index + 1) % len(self._keys)
                 if index == len(self._keys) - 1 and not wrap_rechecked:
                     wrap_pending = True
+                if stop_on_failure:
+                    raise
                 continue
             # Empty successful results are valid; they must not burn other keys.
             payload = response.json()

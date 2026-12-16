@@ -54,6 +54,135 @@ def test_merged_role_rows_inherit_person_not_signatory_or_other_director():
     assert [(x['entity'],x['role'],x['status']) for x in r]==[('钱二','董事','现任'),('钱二','执行总裁','现任'),('钱二','副总裁','离任')]
 
 
+def test_reader_aligns_president_tenure_only_when_issuer_roster_and_handover_match():
+    from report_agents.company_management import disclosed_president_handover
+    from report_agents.company_reader_format import reading_projection
+    from report_agents.company_source_review import evidence_id
+
+    name='青禾食品有限公司'
+    pages=[
+        {'page':8,'text':'赵一 董事长 男 62 1999/11/28 注 1\n总裁 2025/4/1 注 2'},
+        {'page':10,'text':'董事会于 2025 年 1 月 1 日收到公司董事兼总裁孙三先生提交的书面辞职函，'
+                        '申请辞去所担任的公司总裁职务，其辞职申请自辞职函送达公司董事会之日起生效。'
+                        '公司于 1 月 2 日召开董事会会议，决定聘任钱二先生担任公司总裁。'
+                        '公司于 2025 年 3 月 27 日召开董事会会议，公司决定聘任董事长赵一先生兼任公司总裁。'
+                        '钱二先生自 2025 年 4 月 1 日起不再担任公司总裁职务。'},
+    ]
+    _,original=source(name,pages=pages)
+    original['title']=name+'2025年年度报告'
+    eid=evidence_id(original)
+    _,mirror=source(name,pages=pages,i=31)
+    mirror['title']=original['title']
+    mirror_id=evidence_id(mirror)
+    assert mirror_id!=eid
+    assert disclosed_president_handover([original,mirror],name,{eid,mirror_id})[6]=='2025-04-01'
+    different=[{**p,'text':p['text'].replace('2025/4/1','2025/4/2').replace('4 月 1 日','4 月 2 日')} for p in pages]
+    _,conflicting=source(name,pages=different,i=32)
+    conflicting['title']=original['title']
+    assert disclosed_president_handover([original,conflicting],name,{eid,evidence_id(conflicting)}) is None
+    same='## 8. 人员\n\n原章正文。\n'
+    report=(f'## 7. 管理\n\n### 任职变动与时间线\n\n赵一长期担任董事长兼总裁。[{eid}]\n\n'
+            '*   **赵一**：继续担任董事长兼总裁。\n\n'+same)
+    rendered,archive=reading_projection(report,target=name,sources=[original])
+    assert len(archive[7])==2 and rendered.endswith(same)
+    assert '长期担任董事长兼总裁' not in rendered and '继续担任董事长兼总裁' not in rendered
+    assert '| 2025-03-27 | 董事会决定聘任董事长赵一兼任总裁 |' in rendered
+    assert '| 2025-04-01 | 钱二卸任总裁，赵一自该日起兼任总裁 |' in rendered
+    assert reading_projection(rendered,target=name,sources=[original])==(rendered,{})
+
+    visuals=[]
+    def save(svg):
+        visuals.append(svg)
+        return 'assets/president-handover.svg'
+
+    illustrated,old_table=reading_projection(rendered,target=name,sources=[original],save_svg=save)
+    fresh,_=reading_projection(report,target=name,sources=[original],save_svg=save)
+    assert illustrated==fresh and illustrated.endswith(same)
+    assert len(visuals)==2 and visuals[0]==visuals[1]
+    assert all(date in visuals[0] for date in ('2025-01-01','2025-01-02','2025-03-27','2025-04-01'))
+    assert '![总裁交接（按生效与决议日期）](assets/president-handover.svg)' in illustrated
+    assert f'治理说明见 PDF 第 10 页。[{eid}]' in illustrated
+    assert '| 2025-04-01 | 钱二卸任总裁，赵一自该日起兼任总裁 |' in old_table[7][0]
+    assert reading_projection(illustrated,target=name,sources=[original],save_svg=save)==(illustrated,{})
+    assert len(visuals)==2
+    def unavailable(svg):
+        raise OSError('store unavailable')
+    assert reading_projection(report,target=name,sources=[original],save_svg=unavailable)[0]==rendered
+    _,prior=source(name,pages=[{'page':42,'text':'刘四 独立董事 选举 新聘任\n周五 监事会主席 选举 新聘任'}],i=2)
+    prior['title']=name+'2024年年度报告'
+    prior_id=evidence_id(prior)
+    mixed=('在资本运作与公司治理方面，2025年发生显著变动：孙三辞去总裁职务，赵一兼任总裁；'
+           '刘四当选独立董事，周五当选监事会主席。')
+    report3=f'## 3. 沿革\n\n{mixed}原来的融资内容。\n\n[{eid}][{prior_id}]\n\n'
+    corrected,previous=reading_projection(report3+same,target=name,sources=[prior,original])
+    assert mixed not in corrected and mixed in previous[3][0] and corrected.endswith(same)
+    assert f'2024年度，刘四当选独立董事，周五当选监事会主席。[{prior_id}]' in corrected
+    assert '2025-01-01，孙三辞去总裁职务。2025-01-02，董事会决定聘任钱二担任总裁。' in corrected
+    assert f'2025-04-01起，赵一再次兼任总裁，交接过程见第7章（年报 PDF 第 10 页）。[{eid}]原来的融资内容。' in corrected
+    assert reading_projection(corrected,target=name,sources=[prior,original])==(corrected,{})
+    assert reading_projection(report3+same,target=name,sources=[original])==(report3+same,{})
+    shortened=f'2025年，孙三辞去总裁职务，赵一于2025-04-01起再次兼任总裁，交接过程见第7章。[{eid}]'
+    out_of_order=('原总裁孙三因工作调动离任，赵一重新聘任为总裁；'
+                  '钱二先被聘任为总裁后亦因工作调动离任，随后由赵一接任。')
+    vote='第九届董事会第二十一次会议（2025年6月6日）全票通过相关议案，显示董事会内部高度协同。'
+    shortened_report=f'## 3. 沿革\n\n{shortened}\n\n## 7. 管理\n\n{out_of_order}[{eid}]\n\n{vote}\n\n'
+    revised,archived=reading_projection(shortened_report,target=name,sources=[original])
+    assert revised.count('2025-01-02，董事会决定聘任钱二担任总裁')==2
+    assert out_of_order not in revised and shortened not in revised
+    assert '通过相关议案。长期决策协同情况仍需结合其他会议及执行记录核对。' in revised
+    assert set(archived)=={3,7}
+    assert reading_projection(revised,target=name,sources=[original])==(revised,{})
+    from report_agents.company_delivery_contract import split_sections
+    from report_agents.company_management import replayed_president_handover_lines
+    chapters=split_sections(revised)
+    correct=chapters[3]
+    assert set(replayed_president_handover_lines(correct,archived[3],[original],name,3))=={shortened}
+    assert not replayed_president_handover_lines(correct.replace('钱二','周五'),archived[3],[original],name,3)
+    assert not replayed_president_handover_lines(correct,archived[3],[],name,3)
+    from report_agents.company_reader_format import excerpt_appendix
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery
+    finding={'chapter':7,'finding_id':'F-handover','text':out_of_order,'evidence_ids':[eid],'information_ids':[]}
+    project=SimpleNamespace(target_name=name,sources=[original],company_editorial_package={'findings':[finding]},
+        company_reader_excerpts=archived,company_chapter_appendix_html=excerpt_appendix(archived))
+    assert not assess_delivery(project,revised)['unconfirmed_editorial_findings']
+    finding['evidence_ids']=['E-000000000000']
+    assert assess_delivery(project,revised)['unconfirmed_editorial_findings']
+
+    changed={**original,'source_metadata':{**original['source_metadata'],'document_pages':[
+        {**pages[0],'text':pages[0]['text'].replace('2025/4/1','2025/5/1')},pages[1]]}}
+    assert reading_projection(report,target=name,sources=[changed])==(report,{})
+    assert reading_projection(report,target=name,sources=[changed],save_svg=save)==(report,{})
+    assert len(visuals)==2
+    assert reading_projection(report.replace(eid,'E-00000000BBBB'),target=name,sources=[original])==(
+        report.replace(eid,'E-00000000BBBB'),{})
+
+
+def test_reader_updates_supervisory_structure_only_after_shareholder_approval():
+    from report_agents.company_reader_format import reading_projection
+    from report_agents.company_source_review import evidence_id
+
+    target='青禾食品有限公司'
+    cover={'page':1,'text':target+'2025年第一次临时股东大会决议公告\n股东大会召开的时间：2025年6月24日'}
+    resolution={'page':2,'text':f'议案名称：《关于取消公司监事会并修订〈{target}章程〉及相关议事规则的议案》\n审议结果：通过'}
+    approved={'title':target+'决议','url':'https://static.cninfo.com.cn/finalpage/vote.pdf',
+              'content':cover['text']+'\n'+resolution['text'],
+              'source_metadata':{'document_pages':[cover,resolution]}}
+    charter={'title':target,'url':'https://static.cninfo.com.cn/finalpage/charter.pdf',
+             'content':f'## {target}\n## 章程\n### 二零二六年四月\n'
+                       '公司董事会设置审计委员会，行使《公司法》规定的监事会的职权。'}
+    vote,rule=evidence_id(approved),evidence_id(charter)
+    history='根据2024年年报，公司在报告期内召开6次监事会会议。'
+    raw=f'## 4. 组织\n\n### 组织架构合理性\n\n{history}\n\n## 13. 来源\n\n| {vote} | 2 | 决议 |\n| {rule} | 7 | 章程 |'
+    updated,archive=reading_projection(raw,target=target,sources=[approved,charter])
+    assert not archive and '2025-06-24股东大会通过取消监事会' in updated
+    assert '决议公告 PDF 第 2 页' in updated and '现行章程规定由董事会审计委员会行使监事会职权' in updated
+    assert history in updated and f'| {vote} | 2、4 |' in updated and f'| {rule} | 4、7 |' in updated
+    assert reading_projection(updated,target=target,sources=[approved,charter])==(updated,{})
+    invalid={**approved,'source_metadata':{'document_pages':[cover,{**resolution,'text':resolution['text'].replace('结果：通过','结果：未通过')}]}}
+    assert reading_projection(raw,target=target,sources=[invalid,charter])==(raw,{})
+
+
 def test_cross_page_merged_role_with_blank_state_uses_previous_person():
     p=roster_page('钱二','副总裁');q={'page':9,'text':'续页','tables':[[['','','','首席财务官','','2022/2/22','2027/7/1']]]}
     r=roster_rows([p,q],'2025年年度报告')
@@ -306,3 +435,178 @@ def test_previous_biography_subject_cannot_contaminate_full_named_family_table()
 def test_unbound_abbreviated_subject_not_turned_into_edge_between_other_people():
     p={'page':10,'text':'周四先生，一九七零年出生。赵先生为钱二先生的兄长，与孙三先生为表兄弟。'}
     assert relationship_rows([p],{'周四','钱二','孙三'},'2025年年度报告','青禾食品有限公司')==[]
+def test_grant_repetition_requires_matching_dates_amounts_and_original_page():
+    from report_agents.company_management import grant_event_reference, reference_grant_events
+    from report_agents.company_source_review import evidence_id
+
+    target='样本科技股份有限公司'
+    options='2025年9月28日因业绩考核不达标作废31人未获准行权的股票期权2,060,000份。'
+    shares='2025年3月28日因328名激励对象发生变动，回购注销限制性股票1,523,950股。'
+    waiver='3人放弃第三期股票期权5,630份。'
+    text=options+shares+waiver
+    filing={'title':target+'2025年年度报告','url':'https://www.cninfo.com.cn/sample-annual.pdf',
+            'content':target+'2025年年度报告\n'+text,
+            'source_metadata':{'document_pages':[{'page':50,'text':text}]}}
+    sid=evidence_id(filing)
+    canonical=f'### 内部激励\n\n{text}[{sid}]\n\n### 小结\n'
+    draft=(f'### 员工评价\n\n1. **股票期权作废**：{options}\n\n'
+           f'2. **限制性股票回购注销**：{shares}{waiver}\n\n'
+           f'3. **员工持股计划**：另有可归属安排。\n\n[{sid}]\n\n### 竞品评价\n')
+    reference=grant_event_reference(canonical,[filing],target)
+    assert reference is not None
+    revised,archive=reference_grant_events(draft,reference)
+    assert '内部激励”（年度报告 PDF 第 50 页）' in revised
+    assert '另有可归属安排' in revised and len(archive)==2
+    assert reference_grant_events(revised,reference)==(revised,[])
+    for mismatch in (draft.replace('31人','131人'),draft.replace('9月28日','9月29日'),
+                     draft.replace(sid,'E-FFFFFFFFFFFF')):
+        assert reference_grant_events(mismatch,reference)==(mismatch,[])
+
+
+def test_reader_keeps_audit_fact_without_inferring_management_effectiveness():
+    from report_agents.company_management import qualify_governance_inferences
+
+    claim=('审计师通过复核假设等方式验证，未发现导致保留意见的重大错报，间接支持管理层在财务技术领域的履职有效性，'
+           '但也揭示了其对财务数据生成的实质掌控力及潜在的主观裁量风险。')
+    original='商誉账面价值1,495,925,883元。'+claim+'[E-ABCDEF123456]'
+    quoted='> '+claim
+    updated,archive=qualify_governance_inferences(original+'\n\n'+quoted,7)
+    assert archive==[original] and updated.endswith(quoted)
+    assert '1,495,925,883元' in updated and updated.count('[E-ABCDEF123456]')==1
+    assert '履职成效和权限实际执行情况，仍需核对授权、绩效及执行记录' in updated
+    assert qualify_governance_inferences(updated,7)==(updated,[])
+
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery
+    from report_agents.company_reader_format import excerpt_appendix
+
+    report='## 7. 管理\n\n'+updated+'\n\n## 13. 来源\n\n| E-ABCDEF123456 | 7 | 年报 |'
+    project=SimpleNamespace(target_name='青禾制造股份有限公司',
+        company_editorial_package={'findings':[{'chapter':7,'finding_id':'F-management',
+            'information_ids':[],'evidence_ids':['E-ABCDEF123456'],'text':original}]},
+        company_reader_excerpts={7:archive},company_chapter_appendix_html=excerpt_appendix({7:archive}))
+    assert not assess_delivery(project,report)['unconfirmed_editorial_findings']
+    assert assess_delivery(project,report.replace('1,495,925,883','1,595,925,883'))['unconfirmed_editorial_findings']
+    project.company_chapter_appendix_html=''
+    assert assess_delivery(project,report)['unconfirmed_editorial_findings']
+def test_roster_definition_change_does_not_imply_internal_departures():
+    from report_agents.company_management import align_management_roster_scope
+    from report_agents.company_source_review import evidence_id
+
+    target = '远山股份有限公司'
+    names = '范东、王勇、李俊毅、张成雨、史周军'
+    cover = f'{target}2025年年度报告'
+    raw = cover+'\n任职情况如下。'+names+'不再担任公司高级管理人员，其公司内部职务保持不变。'
+    source = {'url':'https://static.cninfo.com.cn/annual.pdf','title':cover,'content':raw,
+              'source_metadata':{'document_pages':[{'page':46,'text':raw}]}}
+    sid=evidence_id(source)
+    before = (f'{names}等多名高级副总裁因“高管定义调整”离任，沈崇锋新聘为高级副总裁。'
+              f'尽管存在频繁的高管更替，但年报明确说明近三年内公司未受证券监管机构处罚。[{sid}]')
+    result, archive = align_management_roster_scope(before,[source],target,{sid})
+    assert archive==[before]
+    assert '内部职务保持不变（年报 PDF 第 46 页）' in result
+    assert '频繁的高管更替' not in result and '沈崇锋新聘为高级副总裁' in result
+    assert align_management_roster_scope(result,[source],target,{sid})==(result,[])
+    mismatch = before.replace('史周军','其他人员')
+    assert align_management_roster_scope(mismatch,[source],target,{sid})==(mismatch,[])
+    unproven = {**source,'source_metadata':{'document_pages':[{'page':46,'text':raw.replace('保持不变','有调整')}]}}
+    assert align_management_roster_scope(before,[unproven],target,{sid})==(before,[])
+def test_governance_warning_summary_requires_the_original_and_complete_case_rows():
+    from report_agents.company_governance import compact
+    from report_agents.company_management import reference_governance_warnings, verified_governance_warning_relocation
+    from report_agents.company_source_review import evidence_id
+
+    name='青禾食品有限公司'
+    title=name+'关于最近五年监管措施及整改情况的公告'
+    warning='2020年2月28日，上海证券交易所对公司及董事长予以口头警示。'
+    text=name+'\n'+title+'\n'+warning
+    source={'title':title,'url':'https://example.test/issuer.pdf','content':text,
+            'source_metadata':{'document_pages':[{'page':1,'text':text}]}}
+    eid=evidence_id(source)
+    body=('公司本期有任职调整。此外，公司历史上曾收到交易所口头警示。具体监管事件如下：\n\n'
+          f'1. **历史监管**：集中竞价回购股份未完成原有计划，实际完成比例46.91%。{warning}')
+    chapter=f'## 7. 团队\n\n{body}\n\n有关腐败事实仍待核查，亦未发现公开披露的重大负面治理事件。\n\n[{eid}]'
+    cases=f'## 9. 司法核查\n\n| 2020-02-28 | 上海证券交易所 | 集中竞价回购股份未完成原有计划，比例46.91% | 口头警示 | [{eid}] |'
+    args=(cases,name,[source],{eid})
+    updated,archive=reference_governance_warnings(chapter,*args)
+    assert len(archive)==2 and '公司本期有任职调整' in updated and '见第9章' in updated
+    assert not '具体监管事件如下' in updated and not '未发现公开披露' in updated
+    assert reference_governance_warnings(updated,*args)==(updated,[])
+    wrong=cases.replace('2020-02-28','2020-02-29')
+    assert reference_governance_warnings(chapter,wrong,name,[source],{eid})==(chapter,[])
+    assert reference_governance_warnings(chapter,cases,name,
+        [{**source,'source_metadata':{**source['source_metadata'],'content_kind':'summary'}}],{eid})==(chapter,[])
+    finding={'text':body,'evidence_ids':[eid]}
+    replayed,_=reference_governance_warnings(body+'\n\n['+eid+']',*args)
+    exact_archive=[compact(archive[0])]
+    assert verified_governance_warning_relocation(replayed,*args,finding,exact_archive)
+    assert not verified_governance_warning_relocation(replayed,*args,finding,[])
+    assert not verified_governance_warning_relocation(replayed.replace('任职调整','任职稳定'),*args,finding,exact_archive)
+    wrong_amount=cases.replace('46.91%','46.90%')+'\n\n另一笔交易的比例是46.91%。'
+    assert not verified_governance_warning_relocation(replayed,wrong_amount,
+        name,[source],{eid},finding,exact_archive)
+
+
+
+def test_appointment_start_and_end_are_bound_to_the_named_officer_and_original():
+    from report_agents.company_management import align_shareholder_appointment_periods, replayed_shareholder_appointment_lines
+    from report_agents.company_reader_format import reading_projection
+    from report_agents.company_source_review import evidence_id
+
+    issuer = '青禾科技股份有限公司'
+    cover = issuer + '2025年年度报告'
+    contents = ('在股东单位担任的职务 任期起始日期 任期终止日期\n'
+                '钱一 甲控股有限公司 法定代表人、执行董事 2024/6/14 2027/6/13\n'
+                '在其他单位任职情况\n钱一 乙科技股份有限公司 董事 2024/9/1 2027/8/31')
+    source = {'title': cover, 'url': 'https://static.cninfo.com.cn/finalpage/2026-04-18/a.PDF',
+              'content': cover + contents, 'source_metadata': {'document_pages': [
+                  {'page': 1, 'text': cover}, {'page': 47, 'text': contents}]}}
+    sid = evidence_id(source)
+    line = (f'根据{cover}披露，创始人兼董事长钱一在其他单位任职。'
+            '具体包括：在甲控股有限公司任执行董事（任期至2024/6/14）。'
+            '兼任丙机构经理以及乙科技股份有限公司董事长职务。')
+    corrected, archived = align_shareholder_appointment_periods(line, [source], issuer, {sid})
+    assert archived == [line]
+    assert '表列任期 2024-06-14 至 2027-06-13' in corrected
+    assert '乙科技股份有限公司董事职务' in corrected
+    assert f'PDF 第 47 页。[{sid}]' in corrected
+    report = f'## 7. 核心团队\n\n{line}\n\n## 13. 信息来源\n\n| {sid} | 7 | 年报 |'
+    projected, report_archive = reading_projection(report, target=issuer, sources=[source])
+    assert corrected in projected and line in report_archive[7]
+    assert align_shareholder_appointment_periods(corrected, [source], issuer, {sid}) == (corrected, [])
+    assert replayed_shareholder_appointment_lines(corrected, archived, [source], issuer, {sid}) == {line: corrected}
+    assert not replayed_shareholder_appointment_lines(corrected.replace('2027-06-13', '2028-06-13'),
+                                                      archived, [source], issuer, {sid})
+    wrong_person = line.replace('钱一', '孙二')
+    assert align_shareholder_appointment_periods(wrong_person, [source], issuer, {sid}) == (wrong_person, [])
+    assert align_shareholder_appointment_periods(line, [source], issuer, set()) == (line, [])
+
+
+def test_holder_snapshot_treats_http_and_https_as_one_original():
+    from report_agents.company_management import align_control_holder_date_label
+    from report_agents.company_source_review import evidence_id
+
+    target = '青禾食品有限公司'
+    url = 'https://static.cninfo.com.cn/finalpage/2026-11-10/1234.PDF'
+    text = f'{target}\n截至2026年11月9日，青禾控股及其一致行动人持有本公司股份。\n青禾控股 10,000 25.00'
+    original = {'title':'解除质押公告', 'url':url, 'content':text,
+                'source_metadata':{'document_pages':[{'page':2, 'text':text}]}}
+    legacy = {**original, 'url':url.replace('https:', 'http:')}
+    separate = {**original, 'url':url.replace('1234.PDF', '5678.PDF')}
+    reference = evidence_id(legacy)
+    row = ('| **控股股东** | 青禾控股<br>持股：10,000股 (25.00%) | '
+           '截至2026年11月9日（公告披露日） | 原公告披露 |')
+
+    amended, archived = align_control_holder_date_label(row,target,[legacy,original],
+                                                         {reference,evidence_id(original)})
+    assert archived == [row]
+    assert '（持股数据时点）' in amended
+    assert f'PDF 第 2 页。[{evidence_id(original)}]' in amended
+    assert align_control_holder_date_label(row,target,[original,legacy],
+                                           {reference,evidence_id(original)}) == (amended,archived)
+    cited_row = row.replace('原公告披露', f'原公告披露。[{reference}]')
+    kept, _ = align_control_holder_date_label(cited_row,target,[original,legacy],
+                                               {reference,evidence_id(original)})
+    assert f'PDF 第 2 页。[{reference}]' in kept
+    assert align_control_holder_date_label(row,target,[legacy,separate],
+                                           {reference,evidence_id(separate)}) == (row,[])

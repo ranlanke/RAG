@@ -79,6 +79,28 @@ def test_split_cash_flow_label_needs_adjacent_empty_cell_continuation_and_native
     changed = deepcopy(pages)
     changed[1]['tables'][0][0][1] = '另一个数值'
     assert METRICS[2] not in {r['metric'] for r in parse(changed, raw)}
+
+
+def test_empty_change_column_preserves_exact_amounts_without_inventing_a_rate():
+    pages, _ = example()
+    table=pages[0]['tables'][0]
+    table[-1][1:4]=['24.00','-20.00','']
+    pages[0]['text']='主要会计数据\n单位：元 币种：人民币\n'+'\n'.join(' '.join(row) for row in table)
+    cash=next(r for r in parse(pages,pages[0]['text']) if r['metric']==METRICS[2])
+    assert (cash['value'],cash['previous_value'],cash['yoy'])==('24.00','-20.00','原表空白')
+    assert cash['computed_yoy_pct'] is None and not cash['printed_yoy_conflict']
+
+
+def test_adjacent_preceding_table_caption_can_bind_currency_and_unit():
+    pages, _ = example()
+    pages[0]['text']=pages[0]['text'].split('币种：人民币\n',1)[1]
+    pages.insert(0,{'page':8,'text':'（一）主要会计数据\n单位：万元 币种：人民币'})
+    raw='\n\n'.join(f"--- PDF page {p['page']} ---\n{p['text']}" for p in pages)
+    rows=parse(pages,raw)
+    assert len(rows)==3
+    assert all(r['currency']=='人民币' and r['unit']=='万元' and r['context']['unit_page']==8 and r['page']==9 for r in rows)
+    pages[0]['page']=7
+    assert parse(pages,raw)==[]
     changed = deepcopy(pages); changed[1]['page'] = 11
     assert METRICS[2] not in {r['metric'] for r in parse(changed, raw)}
 

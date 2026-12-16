@@ -44,12 +44,27 @@ test('a late metadata response cannot populate the next account',async()=>{
 });
 
 test('one primary business type and multiple focus areas create exactly one server project through the existing endpoint',async()=>{
-  const {state}=context();state.openProjectCreate('background');Object.assign(state.form,{projectName:'背景调查',companyName:'目标公司',ddType:'BDD项目',focusAreas:['创始人背景','高管背景'],keyQuestions:'核对公开任职经历'});
-  let payload,calls=0;const project={id:9,title:'背景调查',target_name:'目标公司',target_type:'company',status:'draft'};
+  const {state}=context();state.openProjectCreate('background');Object.assign(state.form,{projectName:'背景调查',companyName:'目标人物',targetType:'person',ddType:'BDD项目',focusAreas:['创始人背景','高管背景'],keyQuestions:'核对公开任职经历'});
+  let payload,calls=0;const project={id:9,title:'背景调查',target_name:'目标人物',target_type:'person',status:'draft'};
   state.authFetch=async(url,options)=>{assert.equal(url,'/research/projects');assert.equal(options.method,'POST');payload=JSON.parse(options.body);calls++;return {ok:true,json:async()=>project};};
   state.switchView=()=>{state.taskCreateOpen=false;};state.loadProjects=async()=>{};
-  await state.submitTask();assert.equal(calls,1);assert.equal(payload.target_name,'目标公司');assert.equal(payload.target_type,'company');assert.equal(payload.metadata.research_type,'BDD项目');
+  await state.submitTask();assert.equal(calls,1);assert.equal(payload.target_name,'目标人物');assert.equal(payload.target_type,'person');assert.equal(payload.metadata.research_type,'BDD项目');
   assert.deepEqual(payload.metadata.focus_questions,['核对公开任职经历','重点模块：创始人背景','重点模块：高管背景']);assert.ok(!('tasks' in payload));assert.ok(!('targets' in payload));
+});
+
+test('the workspace creates and starts a company report from only the name and credit code',async()=>{
+  const {state}=context();state.openProjectCreate('background');
+  Object.assign(state.form,{companyName:'目标公司',identifier:'91110000600001760P'});
+  const project={id:9,title:'目标公司尽调报告',target_name:'目标公司',target_type:'company',status:'draft'};
+  let payload,started;
+  state.authFetch=async(url,options)=>{assert.equal(url,'/research/projects');payload=JSON.parse(options.body);return {ok:true,json:async()=>project};};
+  state.switchView=()=>{};
+  state.rerunProject=async(current,intake)=>{assert.equal(current,project);started=intake;};
+  await state.submitTask();
+  assert.equal(payload.target_name,'目标公司');
+  assert.equal(started.official_identifier,payload.unified_social_credit_code);
+  assert.equal(started.research_type,'BDD项目');
+  assert.equal(started.company_creation_request_id,payload.creation_request_id);
 });
 
 test('AI application drafts never call a server endpoint, retain their type when reopened and remain account scoped',async()=>{

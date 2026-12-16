@@ -141,6 +141,25 @@ def test_multi_search_quarantines_provider_after_403(monkeypatch):
     assert healthy_engine.call_count == 2
 
 
+def test_company_credit_code_drives_lookup_without_replacing_the_name():
+    workflow = ResearchWorkflow.__new__(ResearchWorkflow)
+    project = SimpleNamespace(title='用友网络尽调报告', target_name='用友网络', target_type='company')
+    prepared = workflow._prepare_structured_entity_intake(project, {
+        'target_type': 'company', 'target_name': '用友网络', 'official_identifier': '91110000600001760P',
+    })
+    assert prepared['structured_target_candidates'] == ['91110000600001760P', '用友网络']
+    assert prepared['structured_target'] == prepared['company_name'] == project.target_name == '用友网络'
+    assert workflow._requested_company_credit_code(prepared) == '91110000600001760P'
+    assert workflow._structured_entity_matches_request(
+        '企业名称：用友网络科技股份有限公司\n统一社会信用代码：91110000600001760P',
+        {'query': '用友网络'}, prepared,
+    ) == (True, 'credit_code_match')
+    assert workflow._structured_entity_matches_request(
+        '企业名称：其他科技股份有限公司\n统一社会信用代码：91110000600001760P',
+        {'query': '91110000600001760P'}, prepared,
+    ) == (False, 'enterprise_name_field_mismatch')
+
+
 def test_person_target_is_not_replaced_by_same_name_company():
     workflow = ResearchWorkflow.__new__(ResearchWorkflow)
     project = SimpleNamespace(
@@ -294,3 +313,183 @@ def test_structured_brand_result_rejects_unverified_vertical_subsidiary():
 def test_person_report_parser_does_not_treat_subheadings_as_chapters():
     report = "## 1. First\n### 1.1 Detail\nbody\n## 2. Second\n### 2.1 Detail\nbody"
     assert set(PersonReportAgent()._split_numbered_sections_strict(report)) == {1, 2}
+def test_quick_company_entry_recovers_lost_create_and_attaches_to_existing_worker(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+    from threading import Event
+    from uuid import uuid4
+
+    from fastapi import FastAPI, Header
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import research_api
+    from company_chapters import normalize_selection
+    from company_requirements import selected_platform_tools
+    from models import ResearchArtifact, ResearchProject, User
+
+    engine=create_engine('sqlite:///'+(tmp_path/'quick-company.sqlite').as_posix())
+    for table in (User.__table__,ResearchProject.__table__,ResearchArtifact.__table__):
+        table.create(engine)
+    sessions=sessionmaker(bind=engine)
+    with sessions() as session:
+        session.add_all(User(id=n,username=f'test-{n}',password_hash='fixture') for n in (1,2))
+        session.commit()
+
+    def database():
+        with sessions() as session:
+            yield session
+
+    def account(x_test_user: int = Header(default=1)):
+        with sessions() as session:
+            return session.get(User,x_test_user)
+
+    running,attached,released=Event(),Event(),Event()
+    dispatched=[]
+    plans=[]
+    original_subscribe=research_api._subscribe_running_project
+    clock={'now':datetime(2026,12,8,23,50)}
+    class TestClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock['now']
+
+    def subscribe(*args):
+        original_subscribe(*args)
+        attached.set()
+
+    def fake_workflow(db, project, *args, intake, **kwargs):
+        dispatched.append((project.id,intake))
+        if len(dispatched)==1:
+            assert args[:2]==([],[])
+        workflow=research_api.research_workflow
+        normalized=workflow._normalize_intake(project,intake,[],[])
+        entity=workflow.resolve_business_entity(project,normalized)
+        plans.append(workflow.plan_research(project,entity))
+        emit=kwargs.get('emit')
+        if emit:
+            emit({'type':'trace_step','stage':'report','run_started':True,'status':'running'})
+        running.set()
+        assert released.wait(8)
+        project.status='completed'
+        db.commit()
+        return [],0
+
+    monkeypatch.setattr(research_api,'SessionLocal',sessions)
+    monkeypatch.setattr(research_api,'datetime',TestClock)
+    monkeypatch.setattr(research_api.research_store,'put_text',lambda key,*args:key)
+    monkeypatch.setattr(research_api,'_refresh_failed_upload_ocr',lambda *args:{})
+    monkeypatch.setattr(research_api,'_save_workflow_trace',lambda *args:None)
+    monkeypatch.setattr(research_api,'_subscribe_running_project',subscribe)
+    monkeypatch.setattr(research_api.research_workflow,'run_project',fake_workflow)
+    app=FastAPI()
+    app.include_router(research_api.router)
+    app.dependency_overrides[research_api.get_db]=database
+    app.dependency_overrides[research_api.get_current_user]=account
+
+    name,credit='用友网络科技股份有限公司','91110000600001760P'
+    create={'title':name+'尽调报告','target_name':name,'target_type':'company',
+            'unified_social_credit_code':credit,'creation_request_id':str(uuid4())}
+    with TestClient(app) as client:
+        first=client.post('/research/projects',json=create)
+        retry=client.post('/research/projects',json=create)
+        assert first.status_code==retry.status_code==200
+        pid=first.json()['id']
+        assert retry.json()['id']==pid
+        assert client.post('/research/projects',json={**create,'target_name':'其他公司'}).status_code==409
+        another=client.post('/research/projects',json=create,headers={'X-Test-User':'2'})
+        assert another.status_code==200 and another.json()['id']!=pid
+        url=f'/research/projects/{pid}/run/stream'
+        stale={'target_type':'industry','company_name':'其他公司','official_identifier':'其他主体代码'}
+        initial={**stale,'company_creation_request_id':create['creation_request_id'],
+                 'focus_modules':['company.ch05'],'ai_search_enabled':False,
+                 'search_queries':['其他主体查询'],'focus_questions':['其他主体问题']}
+        assert client.post(url,json={**initial,'company_creation_request_id':str(uuid4())}).status_code==409
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            start=pool.submit(client.post,url,json=initial)
+            try:
+                assert running.wait(8)
+                blocked=client.post(f"/research/projects/{another.json()['id']}/run/stream",
+                                    json={'target_type':'company'},headers={'X-Test-User':'2'})
+                assert '研究任务名额已占用' in blocked.text and 'run_started' not in blocked.text
+                def remote_lease(*args):
+                    raise research_api.ProjectRunningElsewhere(409,'后台工作器已持有任务锁')
+                with monkeypatch.context() as remote:
+                    remote.setattr(research_api,'_mark_project_running',remote_lease)
+                    acknowledged=client.post(url,json=initial)
+                assert '"type": "workflow_running_elsewhere"' in acknowledged.text
+                assert '"is_running": true' in acknowledged.text and '"run_started"' not in acknowledged.text
+                assert len(dispatched)==1
+                reconnect=pool.submit(client.post,url,json=initial)
+                assert attached.wait(8)
+            finally:
+                released.set()
+            started=start.result(timeout=10).text
+            assert '"type": "result"' in started and '"run_started": true' in started
+            reconnected=reconnect.result(timeout=10).text
+            assert '已接入后台运行中的工作流' in reconnected and '"run_started": true' in reconnected
+        completed=client.post('/research/projects',json=create).json()
+        assert completed['id']==pid and completed['status']=='completed'
+        late=client.post(url,json=initial)
+        assert 'initial_start_already_handled' in late.text and '"status": "completed"' in late.text
+        assert '"run_started": true' not in late.text
+        assert len(dispatched)==1
+        clock['now']=datetime(2026,12,9,0,15)
+        resumed=client.post(f'/research/projects/{pid}/run',json={**stale,'as_of_date':'2026-12-09'})
+        assert resumed.status_code==200
+        stored=client.get(f'/research/projects/{pid}/run-intake').json()['intake']
+        assert stored['company_name']==name and stored['official_identifier']==credit
+        assert stored['as_of_date']=='2026-12-08'
+    assert [project_id for project_id,_ in dispatched]==[pid,pid]
+    for _,intake in dispatched:
+        assert intake['target_type']=='company'
+        assert intake['company_name']==name and intake['official_identifier']==credit
+        assert intake['as_of_date']=='2026-12-08'
+        assert intake['ai_search_enabled'] and intake['focus_modules']==normalize_selection(None)
+        assert selected_platform_tools(intake,'qcc') and selected_platform_tools(intake,'xiniu')
+    for plan in plans:
+        assert plan['target_name']==name and plan['official_identifier']==credit
+        assert plan['research_type']=='商业尽调'
+        assert [item['name'] for item in plan['modules']]==normalize_selection(None)
+        assert plan['chapter_research_tasks'] and plan['company_requirements']
+
+
+def test_existing_company_recovers_cutoff_from_matching_checkpoint(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    import research_api
+    from company_flow_state import FlowJournal, company_checkpoint_as_of_date
+    from models import ResearchArtifact, ResearchProject, User
+    from research_store import ResearchObjectStore
+
+    store=ResearchObjectStore()
+    store.mode='local'
+    store.local_root=tmp_path/'objects'
+    monkeypatch.setattr(research_api,'research_store',store)
+    engine=create_engine('sqlite://')
+    for table in (User.__table__, ResearchProject.__table__, ResearchArtifact.__table__):
+        table.create(engine)
+    name,code='用友网络科技股份有限公司','91110000600001760P'
+    scope={'target_name':name,'official_identifier':code,'as_of_date':'2026-12-04'}
+    with Session(engine) as db:
+        user=User(username='cutoff-test',password_hash='fixture')
+        db.add(user)
+        db.flush()
+        project=ResearchProject(title='历史任务',target_name=name,target_type='company',status='paused',created_by_id=user.id)
+        db.add(project)
+        db.flush()
+        saved={'company_name':name,'official_identifier':code}
+        db.add(ResearchArtifact(project_id=project.id,artifact_type='project_intake',title='项目参数',
+                                content='{}',artifact_metadata=saved))
+        db.commit()
+        journal=FlowJournal(store,project.id,scope)
+        journal.data['metrics']['model_calls']=2
+        journal.save()
+        assert not company_checkpoint_as_of_date(store,project.id,'另一公司',code)
+        assert not company_checkpoint_as_of_date(store,project.id,name,'different')
+        intake={}
+        research_api._save_project_intake(db,project,intake)
+        assert intake['as_of_date']==scope['as_of_date']
+        resumed=FlowJournal(store,project.id,{**scope,'as_of_date':intake['as_of_date']})
+        assert resumed.restore() and resumed.data['metrics']['model_calls']==2

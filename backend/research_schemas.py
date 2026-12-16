@@ -1,6 +1,7 @@
 ﻿from typing import Any, Optional
 
 from datetime import date
+from uuid import UUID
 
 from typing import Literal
 from pydantic import BaseModel, Field, StrictBool, PrivateAttr, field_validator, model_validator
@@ -12,6 +13,8 @@ class ResearchProjectCreate(BaseModel):
     target_type: str = "company"
     industry: str = ""
     description: str = ""
+    unified_social_credit_code: str | None = Field(default=None, max_length=64)
+    creation_request_id: UUID | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -81,6 +84,8 @@ class ResearchArtifactResponse(BaseModel):
 
 class ResearchRunRequest(BaseModel):
     company_template_version: str = Field(default='', max_length=100)
+    company_creation_request_id: UUID | None = Field(default=None, exclude=True)
+    provider_balance_resume_token: str = Field(default='', max_length=64, exclude=True)
     search_queries: list[str] = Field(default_factory=list)
     focus_questions: list[str] = Field(default_factory=list)
     target_type: str = ""

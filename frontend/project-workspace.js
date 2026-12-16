@@ -137,6 +137,9 @@ const ProjectWorkspace = (() => {
         this.selectedFiles=[];this.clientRequirementFiles=[];this.taskCreateOpen=true;this.mobileNavOpen=false;
       },
       async submitTask(){
+        if(this.executionAvailable && this.form.targetType==='company' && this.formReportOptions.some(r=>r.value==='company')){
+          return previous.submitTask.call(this);
+        }
         if(!this.form.projectName.trim())return ElementPlus.ElMessage.warning('请填写项目名称');
         if(!this.form.companyName.trim())return ElementPlus.ElMessage.warning('请填写主要调查或研究对象');
         if(!this.ddTypes.includes(this.form.ddType))return ElementPlus.ElMessage.warning('请选择当前项目分类下的业务类型');

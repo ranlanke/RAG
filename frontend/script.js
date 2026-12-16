@@ -48,7 +48,7 @@ const researchAppOptions = {
       inviteStatus: '', inviteValid: false, inviteChecking: false, inviteRequestId: 0,
       passwordOpen: false, passwordLoading: false, passwordForm: { current_password: '', new_password: '', confirm_password: '' },
       knowledgeDepartment:'', knowledgeDepartmentEntry:null, knowledgeWorkView:'', knowledgeWorkEntry:null, knowledgeSidebarStats:{total:0,mine:0,favorites:0,failed:0}, knowledgeActionSequence:0,
-      activeView: 'home', sidebarCollapsed: readSidebarPreference(), navigationIsMobile: typeof window !== 'undefined' && window.innerWidth <= 960, sidebarAccountOpen: false, mobileNavOpen: false, taskCreateOpen: false, projects: [], projectSummary: {}, projectMeta: {}, projectDetails: {}, artifactsByProject: {}, sourcesByProject: {}, traceByProject: {},
+      activeView: 'home', sidebarCollapsed: readSidebarPreference(), navigationIsMobile: typeof window !== 'undefined' && window.innerWidth <= 960, sidebarAccountOpen: false, mobileNavOpen: false, taskCreateOpen: false, projects: [], projectSummary: {}, projectMeta: {}, projectDetails: {}, artifactsByProject: {}, sourcesByProject: {}, traceByProject: {}, companyBalanceStops: {},
       collectedSourcesOpen: false, collectedSourcesProject: null, collectedSourcesRows: [], collectedSourcesLoading: false,
       collectedSourcesError: '', collectedSourcesLoadedAt: '', collectedSourceQuery: '', collectedSourceType: '', collectedSourceFilter: '',
       collectedSourcePage: 1, collectedSourcePageSize: 15, collectedSourcesSeq: 0, collectedSourceListController: null,
@@ -61,7 +61,7 @@ const researchAppOptions = {
       taskFilterPanelOpen: false, taskSearch: '', taskStatusFilter: '', selectedFiles: [], clientRequirementFiles: [], submitting: false, reindexing: false,
       requirementsOpen: false, requirementsProjectId: null, requirementsText: '', requirementsFiles: [], requirementsSources: [], requirementsDocuments: [], requirementsLoading: false, requirementsLoaded: false, requirementsError: '', requirementsSaving: false, requirementsRequestSeq: 0,
       reviewedReports: {},
-      startingProjects: {}, recoveryBusy: {}, taskUploadIssues: {},
+      startingProjects: {}, recoveryBusy: {}, taskUploadIssues: {}, pendingCompanyCreation: null,
       pendingActions: {}, actionPromises: {}, actionErrors: {}, actionSequence: 0,
       reviewIntakes: {}, reviewSelectionSeq: 0, detailLoadedAt: {}, repositoryRequestId: 0,
       taskStatusOptions: [{value: '', label: '全部状态'}, {value: 'draft', label: '未开始'},
@@ -604,6 +604,7 @@ const researchAppOptions = {
       this.clientRequirementFiles = []; this.requirementsFiles = []; this.requirementsSources = []; this.requirementsDocuments = [];
       this.requirementsOpen = false; this.requirementsProjectId = null; this.requirementsText = ''; this.requirementsLoading = false; this.requirementsSaving = false; this.reviewedReports = {};
       this.requirementsLoaded = false; this.requirementsError = ''; this.submitting = false;
+      this.pendingCompanyCreation = null;
       this.clearReviewSelection();
       this.closeReportVersions();
       this.knowledgeQuery = '';
@@ -815,15 +816,51 @@ const researchAppOptions = {
         this.projectSummary = data.summary || {};
       }, {readOnly: true});
     },
+    companyCreationRequest(name, code) {
+      const key = 'pendingCompanyCreation:' + JSON.stringify([this.currentUser?.username || '', name, code]);
+      if (this.pendingCompanyCreation?.key === key) return this.pendingCompanyCreation;
+      let id;
+      try { id = globalThis.sessionStorage?.getItem(key); } catch (_) { /* Storage may be unavailable. */ }
+      if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id || '')) {
+        id = globalThis.crypto?.randomUUID?.();
+        if (!id && globalThis.crypto?.getRandomValues) {
+          const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+          bytes[6] = (bytes[6] & 15) | 64;
+          bytes[8] = (bytes[8] & 63) | 128;
+          const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+          id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+        }
+        if (!id) throw new Error('浏览器暂时无法生成任务编号，请刷新后重试');
+        try { globalThis.sessionStorage?.setItem(key, id); } catch (_) { /* In-page retry still uses the same ID. */ }
+      }
+      this.pendingCompanyCreation = { key, id };
+      return this.pendingCompanyCreation;
+    },
     async submitTask() {
       if (this.submitting) return;
-      if (!this.form.projectName.trim()) return ElementPlus.ElMessage.warning('请填写项目名称');
+      const isCompany = this.form.targetType === 'company';
+      const companyName = this.form.companyName.trim();
+      const researchType = this.form.ddType || '商业尽调';
+      const creditCode = this.form.identifier.normalize('NFKC').replace(/\s/g, '').toUpperCase();
+      if (isCompany) {
+        if (!companyName) return ElementPlus.ElMessage.warning('请填写公司名称');
+        if (!/^[0-9ABCDEFGHJKLMNPQRTUWXY]{18}$/.test(creditCode))
+          return ElementPlus.ElMessage.warning('请输入18位统一社会信用代码');
+      } else if (!this.form.projectName.trim()) return ElementPlus.ElMessage.warning('请填写项目名称');
       const sentToken = this.token;
       let created = null;
       const requirements = [...this.clientRequirementFiles], sources = [...this.selectedFiles];
       this.submitting = true;
       try {
-        const createPayload = {
+        const creation = isCompany ? this.companyCreationRequest(companyName, creditCode) : null;
+        const createPayload = isCompany ? {
+          title: companyName + '尽调报告',
+          target_name: companyName,
+          target_type: 'company',
+          unified_social_credit_code: creditCode,
+          creation_request_id: creation.id,
+          metadata: { ai_search_enabled: true, research_type: researchType }
+        } : {
           title: this.form.projectName.trim(),
           target_name: this.form.companyName.trim(),
           target_type: this.form.targetType,
@@ -854,10 +891,31 @@ const researchAppOptions = {
         const project = await r.json().catch(() => ({}));
         if (sentToken !== this.token) return;
         if (!r.ok) throw new Error(project.detail || '创建项目失败');
+        if (!Number.isInteger(project.id) || project.id <= 0)
+          throw new Error('尚未确认任务是否创建成功，请用原信息重试');
         created = project;
         this.projectMeta[project.id] = { startDate: this.form.startDate, endDate: this.form.endDate };
-        this.resetTaskFilters(); this.projects.unshift(project); this.switchView('intake');
-        this.form = newResearchForm(); this.selectedFiles = []; this.clientRequirementFiles = [];
+        this.resetTaskFilters();
+        this.projects = [project, ...this.projects.filter(row => row.id !== project.id)];
+        this.switchView('intake');
+        this.form = newResearchForm();
+        this.form.modules = this.modulesByTarget.company.filter(x=>x.selectable).map(x=>x.value);
+        this.selectedFiles = []; this.clientRequirementFiles = [];
+        if (isCompany) {
+          const confirmInitialStart = () => {
+            if (sentToken !== this.token) return;
+            if (this.pendingCompanyCreation?.id === creation.id) this.pendingCompanyCreation = null;
+            try {
+              if (globalThis.sessionStorage?.getItem(creation.key) === creation.id)
+                globalThis.sessionStorage.removeItem(creation.key);
+            } catch (_) { /* Keep the retry recoverable if storage is unavailable. */ }
+          };
+          if (project.status === 'draft' && !this.projectIsRunning(project)) {
+            void this.rerunProject(project, { company_name: companyName, official_identifier: creditCode, research_type: researchType,
+              company_creation_request_id: creation.id }, confirmInitialStart);
+          } else confirmInitialStart();
+          return;
+        }
         for (const file of [...requirements]) {
           const data = new FormData(); data.append('file', file);
           await this.postTaskUpload(project.id, `/research/projects/${project.id}/client-requirements`, data);
@@ -920,7 +978,7 @@ const researchAppOptions = {
         try { event = JSON.parse(data); }
         catch (_) { throw new Error('收到的进度消息不完整，请在尽调任务核对状态，不要重复启动。'); }
         onEvent(event);
-        return ['result','paused'].includes(event.type) ? event.type : '';
+        return ['result','paused','initial_start_already_handled','workflow_running_elsewhere'].includes(event.type) ? event.type : '';
       };
       try {
         while (true) {
@@ -958,36 +1016,52 @@ const researchAppOptions = {
       };
       return this.openResearchStream(project, `/research/projects/${project.id}/run/stream`, payload, sentToken);
     },
-    async rerunProject(project) {
+    async rerunProject(project, newCompanyIntake = null, confirmInitialStart = null) {
       if (this.startingProjects[project.id]) return;
       const sentToken = this.token;
       this.startingProjects[project.id] = true;
       try {
-        await this.runAction(`rerun:${project.id}`, '正在核对后台任务状态', async phase => {
-          phase('正在核对后台任务状态', {readOnly:true, retryAdvice:'状态尚未确认，本次未提交新的研究请求；请稍后刷新任务列表。'});
-          const current = await this.readJSON(`/research/projects/${project.id}/progress${project.target_type === 'industry' ? '?compact=true' : ''}`, '核对后台任务状态失败');
-          if (sentToken !== this.token) throw new Error('登录账号已变更，请重试');
-          if (current.project?.id !== project.id || typeof current.project.is_running !== 'boolean')
-            throw new Error('未能确认后台任务状态，暂未提交新的研究请求。');
-          this.replaceProject(current.project);
-          if (current.trace?.length || current.activity) this.mergeTraceList(project.id, current.trace || [], current.activity);
-          if (current.project.is_running) {
-            ElementPlus.ElMessage.info('任务已在后台运行，请查看现有进度，无需重复生成。');
-            return;
+        await this.runAction(`rerun:${project.id}`, newCompanyIntake ? '正在启动公司报告' : '正在读取重新生成参数', async phase => {
+          if (!newCompanyIntake && project.target_type && project.target_type !== 'company') {
+            phase('正在核对后台任务状态', {readOnly:true, retryAdvice:'状态尚未确认，本次未提交新的研究请求；请稍后刷新任务列表。'});
+            const current = await this.readJSON(`/research/projects/${project.id}/progress${project.target_type === 'industry' ? '?compact=true' : ''}`, '核对后台任务状态失败');
+            if (sentToken !== this.token) throw new Error('登录账号已变更，请重试');
+            if (current.project?.id !== project.id || typeof current.project.is_running !== 'boolean')
+              throw new Error('未能确认后台任务状态，暂未提交新的研究请求。');
+            this.replaceProject(current.project);
+            if (current.trace?.length || current.activity) this.mergeTraceList(project.id, current.trace || [], current.activity);
+            if (current.project.is_running) {
+              ElementPlus.ElMessage.info('任务已在后台运行，请查看现有进度，无需重复生成。');
+              return;
+            }
           }
-          phase('正在读取重新生成参数', {readOnly:true, retryAdvice:'参数未读成功，本次未提交新的研究请求；可稍后重新读取。'});
-          const data = await this.readJSON(`/research/projects/${project.id}/run-intake`, '加载重新生成参数失败');
+          const saved = newCompanyIntake ? null : await this.readJSON(`/research/projects/${project.id}/run-intake`, '加载重新生成参数失败');
+          let intake = newCompanyIntake || saved?.intake || {};
+          if (sentToken !== this.token) return;
+          const balanceStop = this.companyBalanceStops[project.id];
+          const resumeToken = saved && Object.prototype.hasOwnProperty.call(saved, 'provider_balance_resume_token')
+            ? saved.provider_balance_resume_token : (balanceStop?.session === sentToken ? balanceStop.resumeToken : null);
+          if (project.target_type === 'company' && project.status === 'paused' && resumeToken) {
+            try {
+              await ElementPlus.ElMessageBox.confirm('研究此前因服务账户余额或额度不足暂停。请确认相关账户额度已恢复。', '继续公司报告', {
+                type: 'warning', confirmButtonText: '已充值，继续', cancelButtonText: '暂不继续'
+              });
+            } catch (_) { return; }
+            if (sentToken !== this.token) return;
+            intake = {...intake, provider_balance_resume_token: resumeToken};
+          }
           phase('正在提交重新生成请求，请勿重复点击', {readOnly:false, retryAdvice:''});
-          await this.runExistingWorkflow(project, data.intake || {}, () => {
-            phase('正在跟踪后台任务进度', {readOnly:false, retryAdvice:'请求已接收，请核对现有任务进度，勿重复提交。'});
-            ElementPlus.ElMessage.success(project.status === 'draft' ? '生成请求已接收，正在更新任务进度' : '重新生成请求已接收，正在更新任务进度');
+          await this.runExistingWorkflow(project, intake, (alreadyRunning = false) => {
+            phase(alreadyRunning ? '任务已在后台运行，正在更新任务进度' : '生成已在后台执行，可在尽调任务查看进度');
+            if (alreadyRunning) ElementPlus.ElMessage.info('已找到后台任务，正在更新任务进度');
+            else ElementPlus.ElMessage.success(project.status === 'draft' ? '生成请求已接收，正在更新任务进度' : '重新生成请求已接收，正在更新任务进度');
             this.refreshProjectProgress(project).then(() => {
               if (sentToken !== this.token || !['intake', 'review'].includes(this.activeView)) return;
               const current = this.projects.find(row => row.id === project.id);
               if (current && this.projectWorkflowStage(current) === 'deliverables') this.switchView('deliverables');
             }).catch(() => null);
-          });
-        }, {readOnly:true, retryAdvice:'参数未读成功，本次未启动研究；重新点击“重新生成”将在参数读取成功后提交研究请求。'});
+          }, false, confirmInitialStart);
+        }, {readOnly: !newCompanyIntake, retryAdvice: newCompanyIntake ? '' : '参数未读成功，本次未启动研究；重新点击“重新生成”将在参数读取成功后提交研究请求。'});
       } catch (e) {
         if (sentToken === this.token) ElementPlus.ElMessage.error(e.message);
       } finally {
@@ -1059,7 +1133,7 @@ const researchAppOptions = {
       }); } catch (e) { if (token === this.token) ElementPlus.ElMessage.error(e.message); }
       finally { if (token === this.token) delete this.startingProjects[project.id]; }
     },
-    async runExistingWorkflow(project, savedIntake = null, onConnected = null, proposalOnly = false) {
+    async runExistingWorkflow(project, savedIntake = null, onConnected = null, proposalOnly = false, confirmInitialStart = null) {
       const sentToken = this.token;
       this.traceByProject[project.id] = this.traceByProject[project.id] || [];
       const intake = savedIntake || this.intakeFor(project);
@@ -1080,13 +1154,18 @@ const researchAppOptions = {
         focus_entities: project.target_type === 'industry' ? (intake.focus_entities || '') : '',
         region: intake.region || '',
         research_type: intake.research_type || '商业尽调',
-        focus_modules: intake.focus_modules || this.form.modules,
+        ...(project.target_type === 'company' && !Array.isArray(intake.focus_modules)
+          ? {} : {focus_modules: intake.focus_modules || this.form.modules}),
         ai_search_enabled: intake.ai_search_enabled !== false,
         special_requirements: intake.special_requirements || project.description || '',
         client_requirements: intake.client_requirements || '',
+        ...(project.target_type === 'company' && intake.provider_balance_resume_token
+          ? {provider_balance_resume_token: intake.provider_balance_resume_token} : {}),
+        ...(project.target_type === 'company' && intake.company_creation_request_id
+          ? {company_creation_request_id: intake.company_creation_request_id} : {}),
         generate_proposal: true
       };
-      return this.openResearchStream(project, `/research/projects/${project.id}/${proposalOnly ? 'proposal/run/stream' : 'run/stream'}`, payload, sentToken, onConnected);
+      return this.openResearchStream(project, `/research/projects/${project.id}/${proposalOnly ? 'proposal/run/stream' : 'run/stream'}`, payload, sentToken, onConnected, !proposalOnly, confirmInitialStart);
     },
 
     isResearchConnectionError(error) {
@@ -1120,7 +1199,7 @@ const researchAppOptions = {
       ElementPlus.ElMessage.warning(message);
       return {connection_lost:true, backend_running:running, observed_status:data.project.status};
     },
-    async openResearchStream(project, url, payload, sentToken, onConnected = null) {
+    async openResearchStream(project, url, payload, sentToken, onConnected = null, reportRun = true, confirmInitialStart = null) {
       let response;
       try {
         // A write is submitted once. Losing its response never retries this POST.
@@ -1137,20 +1216,47 @@ const researchAppOptions = {
         if (this.isResearchConnectionError(error)) return this.reconcileResearchConnection(project, sentToken);
         throw error;
       }
-      if (onConnected) onConnected();
+      let started = false;
       const pollInterval = setInterval(() => {
         if (sentToken === this.token) this.refreshProjectProgress(project).catch(() => null);
       }, 5000);
       try {
         const outcome = await this.readWorkflowEvents(response, sentToken, event => {
-          if (event.type === 'trace_step') this.mergeTraceEvent(project.id, event);
-          if (event.type === 'result') { this.replaceProject(event.project); this.artifactsByProject[project.id] = event.artifacts || []; }
-          if (event.type === 'paused') { project.status = 'paused'; ElementPlus.ElMessage.info(event.content || '任务已暂停'); }
-          if (event.type === 'error') {
-            const failure = new Error(event.content || '工作流失败');
-            failure.workflowFailure = true;
-            throw failure;
-          }
+            if (event.type === 'trace_step') {
+              this.mergeTraceEvent(project.id, event);
+              const confirmed = project.target_type === 'company' && reportRun
+                ? event.run_started === true
+                : event.stage !== 'workflow' && !event.heartbeat && event.status === 'running';
+              if (!started && confirmed) {
+                started = true;
+                confirmInitialStart?.();
+                onConnected?.();
+              }
+            }
+            if (event.type === 'initial_start_already_handled') {
+              this.replaceProject(event.project);
+              confirmInitialStart?.();
+            }
+            if (event.type === 'workflow_running_elsewhere') {
+              this.replaceProject(event.project);
+              confirmInitialStart?.();
+              if (!started) onConnected?.(true);
+              started = true;
+            }
+            if (event.type === 'result') { confirmInitialStart?.(); delete this.companyBalanceStops[project.id]; this.replaceProject(event.project); this.artifactsByProject[project.id] = event.artifacts || []; }
+            if (event.type === 'paused') {
+              confirmInitialStart?.();
+              project.status = 'paused';
+              if (event.provider_balance_resume_token) {
+                this.companyBalanceStops[project.id] = {session: sentToken, resumeToken: event.provider_balance_resume_token};
+              } else delete this.companyBalanceStops[project.id];
+              ElementPlus.ElMessage.info(event.content || '任务已暂停');
+            }
+            if (event.type === 'error') {
+              const failure = new Error(event.content || '工作流失败');
+              failure.workflowFailure = true;
+              throw failure;
+            }
         });
         if (outcome === 'closed') throw new Error('进度连接已结束，尚未确认任务完成。');
         return outcome;

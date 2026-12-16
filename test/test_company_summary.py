@@ -71,6 +71,18 @@ def test_source_index_uses_summary_original_cards_instead_of_old_search_lead():
     assert '用户查询' not in index and '2025年营业收入10亿元' in index and '第一章原文核对' in index
 
 
+def test_company_source_index_lists_all_actual_chapters_even_for_context_sources():
+    f = card()
+    f['evidence_scope'] = 'industry_context'
+    p = project()
+    p.company_qualitative_assessment_package = {'findings': [{'id': 'performance'}]}
+    t = '## 5. 行业\n[E-000000000001]\n\n## 12. 综合评估\n[E-000000000001]\n\n## 13. 信息来源'
+    report = ResearchWorkflow.__new__(ResearchWorkflow)._append_company_claim_evidence_index(
+        p, t, [f], total_traceable_sources=1, eligible_company_sources=1)
+    assert '| E-000000000001 | 第 5 章、第 12 章 |' in report
+    assert '| 证据编号 | 支持章节 | 来源标题 | 台账定位 |' in report
+
+
 def test_summary_rejects_related_company_even_when_target_is_in_title():
     direct=card()
     related=card(2,"子公司新能源汽车零部件收入124.5亿元。")

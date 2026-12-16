@@ -10,17 +10,18 @@ import re
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from .company_business import build_business_package, _clean
 from .company_diligence import exchange, folded, host_of, issuer_heading, period_of, LEGAL
 from .company_evidence import document_pages, source_body
-from .company_governance import build_governance_package, _table, refs, get, cited_evidence_ids, combined_refs
+from .company_governance import build_governance_package, _cell, _table, refs, get, cited_evidence_ids, combined_refs
 from .company_history import build_history_package, financial_rows, METRICS
 from .company_management import build_management_package, latest_roles
-from .company_financial_statements import consolidated_statement_rows
+from .company_financial_statements import a_share_quarter_financials, consolidated_statement_rows
 from .company_accounting_tables import accounting_grid_rows
 from .company_risk_register import (
-    build_risk_register, filing_cutoff, iso_date, later_than_research_cutoff,
+    build_risk_register, filing_cutoff, iso_date, later_than_research_cutoff, publication_date,
     source_anchor, usable,
 )
 from .company_assessment_sources import (
@@ -28,7 +29,7 @@ from .company_assessment_sources import (
     platform_funding_records,
 )
 
-VERSION = 'company-assessment-v6-issuer-listing-actual-net-proceeds'
+VERSION = 'company-assessment-v7-standalone-control-opinion'
 TITLE = '综合评价'
 NUMBER = r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 RUBRIC = [
@@ -83,8 +84,18 @@ def financial_observations(source, base, *, pages=None):
     snapshot. Current/prior headers and row-local units must both be explicit.
     """
     pages = document_pages(source) if pages is None else pages
-    period = period_of(source, pages)
     cutoff = filing_cutoff(pages)
+    if exchange(source) and (cumulative:=a_share_quarter_financials(pages,base['entity'],base,cutoff,METRICS)) is not None:
+        disclosed=publication_date(source,source_body(source)[0])
+        location=urlsplit(str(get(source,'url') or ''))
+        dated=re.match(r'/finalpage/(20\d{2}-\d{2}-\d{2})/',location.path)
+        if not disclosed and dated and location.hostname=='static.cninfo.com.cn':
+            disclosed=iso_date(dated[1])
+        if disclosed:
+            for record in cumulative:
+                record['publication_date']=disclosed
+        return cumulative
+    period = period_of(source, pages)
     if not cutoff or not re.search(r'年度|半年度|中期|季度业绩', period):
         return []
     if '季度业绩' in period:
@@ -207,9 +218,17 @@ def _change(record):
 
 
 def internal_control_observations(source, base, *, pages=None):
-    from .company_audit_disclosures import combined_control_rows
+    from .company_audit_disclosures import combined_control_rows, standalone_control_rows
     pages = document_pages(source) if pages is None else pages
     records = combined_control_rows(pages,base.get('entity') or '',base)
+    if exchange(source):
+        standalone=standalone_control_rows(pages,base.get('entity') or '',base)
+        published=re.search(r'/finalpage/(20\d{2}-\d{2}-\d{2})/',str(get(source,'url') or ''))
+        if published:
+            for record in standalone:
+                record['publication_date']=iso_date(published[1])
+        if standalone:
+            return records+standalone
     cutoff = filing_cutoff(pages)
     for p in pages:
         text = re.sub(r'\s+', '', p['text'])
@@ -282,6 +301,15 @@ def funding_score(history, target, as_of, originals=None):
         timing=publication_context(original,as_of) if original is not None else {}
         if r.get('post_cutoff_disclosure') or timing.get('post_cutoff_disclosure') or timing.get('post_cutoff_publication_hint'):continue
         quote = str(r.get('fact') or '')
+        if r.get('native_debt_funding'):
+            from .company_listing_funding import debt_funding_events
+            if not original or not _recent(r.get('funding_date'),as_of):
+                continue
+            checked=debt_funding_events(original,target,assessment_anchor(original,{}),as_of)
+            if not any(all(v.get(k)==r.get(k) for k in ('fact','funding_date','value','currency','unit')) for v in checked):
+                continue
+            completed.append({**r,'amount_records':[],'original_quote_verified':True})
+            continue
         if r.get('native_listing_funding'):
             from .company_listing_funding import listing_funding_events
             original=originals.get(r.get('source_url'))
@@ -332,11 +360,11 @@ def funding_score(history, target, as_of, originals=None):
     if not cycles:
         return score_row('funding', None, '观察窗内未取得目标法人融资完成及实际募集净额/到账的对应披露；不据此认定缺乏融资能力', [])
     records = [r for r in cycles.values()]
-    years = {r['funding_date'][:4] for r in records}
+    years = {r['funding_date'][:4] for r in records if not r.get('native_debt_funding')}
     score = 5 if len(years) >= 2 else 3
     support = records + [x for r in records for x in r['amount_records']]
-    return score_row('funding', score, '目标法人近期融资执行已获完成及实际净额披露支持；'
-                     + ('不同年度周期已去重' if score == 5 else '单年度融资周期不外推持续融资优势')
+    return score_row('funding', score, '目标法人近期融资完成及实际到账或募集净额已有原件支持；'
+                     + ('不同年度周期已去重' if score == 5 else '已取得的原件只支持已证实的融资执行档位')
                      + '。本项不评价现金是否受限、债务到期覆盖或未来偿债能力。', support)
 
 
@@ -423,11 +451,23 @@ def aggregate_scores(dimensions):
             'interpretation': '这是研究观察框架下的公司表现评价，不是证据覆盖分、信用等级或风险概率；区间不是统计置信区间。'}
 
 
+def assessment_state(package):
+    dimensions = package.get('dimensions') or []
+    if not dimensions:
+        return {}
+    scored = [d.get('name',d.get('id','')) for d in dimensions if d.get('score') is not None]
+    unscored = [d.get('name',d.get('id','')) for d in dimensions if d.get('score') is None]
+    return {'scored': scored, 'unscored': unscored,
+            'has_overall_score': bool(scored) and not unscored}
+
+
 def assessment_discovery_queries(target):
     return [{'module': TITLE, 'query': '"' + target + '" 分拆 子公司 上市 终止 撤回 最新进展',
              'search_tier': 'authority_first', 'include_domains': ['csrc.gov.cn', 'szse.cn', 'sse.com.cn', 'cninfo.com.cn', 'hkexnews.hk']},
             {'module': TITLE, 'query': '"' + target + '" 年度报告 主要会计数据 内部控制审计意见',
-             'search_tier': 'authority_first', 'include_domains': ['szse.cn', 'sse.com.cn', 'cninfo.com.cn', 'hkexnews.hk']}]
+             'search_tier': 'authority_first', 'include_domains': ['szse.cn', 'sse.com.cn', 'cninfo.com.cn', 'hkexnews.hk']},
+            {'module': TITLE, 'query': '"' + target + '" 债券 发行结果 募集资金已到账',
+             'search_tier': 'authority_first', 'include_domains': ['sse.com.cn', 'cninfo.com.cn', 'shclearing.com.cn', 'chinamoney.com.cn']}]
 
 
 def outcome_observations(sources, target, cards):
@@ -501,7 +541,7 @@ def outcome_observations(sources, target, cards):
 
 
 def execution_score(records, team_records):
-    fallback = ('已有岗位/任职及履历可说明配置；' if team_records else '本章尚未形成正式岗位/任职及履历记录；')+'尚未取得全公司考核范围、期前目标批准、责任主体、同期间实际和完整原权重，不以任期、持股、年龄或亲属关系评分。'
+    fallback = ('已有岗位、任职及履历可说明配置。' if team_records else '')+'评分仍缺全公司考核范围、期前批准目标、责任主体、同期实际结果及原权重。'
     if not records:
         return score_row('team', None, fallback, team_records[:5])
     latest = max(r['cutoff'] for r in records)
@@ -518,7 +558,7 @@ def execution_score(records, team_records):
 
 
 def non_scoring_investment_context(sources, target, cards):
-    """Retain third-party investment disclosures without inventing target cash.
+    """Retain investment disclosures without inventing target cash.
 
     These literal, local passages are observations only. They never enter a
     dimension's records or the numerical aggregation.
@@ -529,11 +569,22 @@ def non_scoring_investment_context(sources, target, cards):
         if not exchange(source): continue
         raw, _ = source_body(source)
         if not re.search(r'公告编号|公告編號', raw[:1800]): continue
-        if issuer_heading(document_pages(source), target): continue
+        documents = document_pages(source)
+        cover = raw[:600]
+        target_fund_transfer = bool(re.search(
+            r'(?m)^\s*(?:#{1,6}\s+)?' + target_pattern + r'\s*关于转让[^\n。]{0,40}基金份额的公告\s*$',
+            cover,
+        ))
+        if not target_fund_transfer and issuer_heading(documents, target): continue
         spans = list(re.finditer(r'[^。]+。?', raw))
         for i, span in enumerate(spans):
             if not re.search(target_pattern, span[0]): continue
             if not re.search(r'间接投资|間接投資|实缴|實繳|完成交割', span[0]): continue
+            if target_fund_transfer and not re.search(
+                target_pattern + r'[^。]{0,200}(?:计划|拟)[^。]{0,200}未\s*实\s*缴[^。]{0,200}基金份额转让',
+                span[0],
+            ):
+                continue
             end = span.end()
             if i + 1 < len(spans) and re.match(r'\s*(?:--- PDF page \d+ ---\s*\d*\s*)?截至本公告日', spans[i+1][0]):
                 end = spans[i+1].end()
@@ -541,11 +592,16 @@ def non_scoring_investment_context(sources, target, cards):
             if len(quote) > 1800: continue
             anchor = source_anchor(source, cards)
             if not anchor: continue
-            pages = [p['page'] for p in document_pages(source) if re.search(target_pattern, p['text'])]
+            pages = [p['page'] for p in documents if re.search(target_pattern, p['text'])]
+            boundary = (
+                '目标公司披露的未实缴基金份额拟转让，交割状态另核。份额金额与转让价款分列，不进入六项评分。'
+                if target_fund_transfer else
+                '基金实缴、投资方出资及间接投资交割分别按原文列示；不等于目标法人实际募集净额或到账，不进入六项评分。'
+            )
             result.append({**anchor, 'kind': 'non_scoring_investment_context',
-                'entity': '投资方公告口径；非目标公司财务报表', 'fact': quote,
+                'entity': target if target_fund_transfer else '公告所载投资事项', 'fact': quote,
                 'evidence_quote': quote, 'original_offset': raw.find(quote), 'pages': pages,
-                'boundary': '基金实缴、投资方出资及间接投资交割分别按原文列示；不等于目标法人实际募集净额或到账，不进入六项评分。'})
+                'boundary': boundary})
             break
     return result
 
@@ -591,8 +647,9 @@ def build_assessment_package(cleaned, target, sources=None, *, intake=None, indu
             anchors.append({**base, 'fact': '原件定位，评分事实由对应字段解析，不采用模型评分。', 'evidence_scope': 'target_direct'})
             found=financial_observations(s, base,pages=context['pages'])
             opinions=internal_control_observations(s, base,pages=context['pages'])
-            from .company_listing_funding import listing_funding_events
+            from .company_listing_funding import debt_funding_events,listing_funding_events
             listing_events+=listing_funding_events(s,target,base,as_of)
+            listing_events+=debt_funding_events(s,target,base,as_of)
             if context['platform']:
                 found+=platform_financial_rows(s,base,target)
                 observations,events=platform_funding_records(s,base,target,as_of)
@@ -603,7 +660,8 @@ def build_assessment_package(cleaned, target, sources=None, *, intake=None, indu
                              funding_observations=len(observations),scorable_funding_records=len(events))
             financial+=found;controls+=opinions
     financial = [r for r in financial if _recent(r['cutoff'], as_of) and (not r.get('publication_date') or r['publication_date']<=as_of)]
-    controls = [r for r in controls if _recent(r['cutoff'], as_of)]
+    controls = [r for r in controls if _recent(r['cutoff'], as_of)
+                and (not r.get('publication_date') or r['publication_date']<=as_of)]
     clean = {**cleaned, 'facts': list(cleaned.get('facts', [])) + anchors}
     governance = build_governance_package(clean, target, source_list)
     history = build_history_package(clean, target, source_list, governance=governance)
@@ -637,7 +695,7 @@ def build_assessment_package(cleaned, target, sources=None, *, intake=None, indu
                                    + ' 此分不等于技术性能、专利壁垒或同业领先程度。', tech)
     else:
         tech_dimension = score_row('technology', None,
-            ('已得项目可分别说明样品/试制或量产阶段；' if project_scores else '本章尚未形成可按原锚点评价的项目阶段记录；')+
+            ('项目阶段记录单独列示；' if project_scores else '')+
             '尚未取得公司合并范围研发成果收入同期原表，不能取最好项目或按项目数量给全公司技术分。', project_scores[:3])
     tech_dimension['project_scores'] = project_scores
     dimensions.append(tech_dimension)
@@ -722,23 +780,144 @@ SCORE_FOLLOWUP={
 }
 
 
-def render_assessment(p):
+def render_investment_context(observations):
+    if not observations:
+        return []
+    return [
+        '',
+        '下表保留投资事项公告中的主体、金额和交易状态。每笔金额按原件所载口径列示，均不进入目标公司的融资评分。',
+        '',
+        *_table(['原件与定位', '公告所载事项原文', '评分边界'], [
+            [row['source_title'] + ('；物理页' + '、'.join(map(str, row['pages'])) if row['pages'] else '') + refs(row),
+             re.sub(r'--- PDF page \d+ ---\s*\d*', '', row['fact']), row['boundary']]
+            for row in observations
+        ]),
+    ]
+
+
+def _control_score_locators(records, *, physical_only=False):
+    by_date = {}
+    for row in sorted(records, key=lambda r: (r['cutoff'], not r.get('page'))):
+        by_date.setdefault(row['cutoff'], row)
+    return [
+        f'{date}审计意见' + (f'（PDF 第 {row["page"]} 页）' if row.get('page') else '') + '。' + refs(row)
+        for date, row in by_date.items()
+        if not physical_only or row.get('page')
+    ]
+
+
+def _score_basis(dimension):
+    records = dimension['records']
+    if dimension['id']=='control' and dimension['score']==4:
+        locations = _control_score_locators(records)
+        return ('两期独立审计均认为公司在相应年末所有重大方面保持了有效的财务报告内部控制。'
+                '意见范围限于财务报告内部控制。'+' '.join(locations))
+    if (dimension['score'] is None or dimension['id'] not in {'revenue','earnings_cash'}
+            or not records or not all(row.get('period_kind')=='quarterly_cumulative' for row in records)):
+        return dimension['reason']+combined_refs(_sample(records,2))
+    unique = {record['metric']:record for record in reversed(records)}
+    details = []
+    for metric in METRICS:
+        if metric not in unique:
+            continue
+        row=unique[metric]
+        name = {METRICS[0]:'营业收入',METRICS[1]:'归母净利润',METRICS[2]:'经营现金流量净额'}[metric]
+        current,prior = decimal(row['value']),decimal(row['previous_value'])
+        if current < 0 and prior < 0:
+            direction = ('亏损' if metric==METRICS[1] else '净流出')+(
+                '收窄' if current>prior else '扩大' if current<prior else '持平')
+        else:
+            direction = '同比'+_change(row) if prior>0 else _change(row)
+        details.append(f'{name}本期{row["value"]}元，上年同期{row["previous_value"]}元，{direction}'
+                       f'（PDF 第 {row["page"]} 页）。'+refs(row))
+    return records[0]['period']+'，合并口径。'+''.join(details)
+
+
+def _score_table(text):
+    return re.search(r'(?m)^### 分项评价与原件依据[ \t]*\n([\s\S]*?)(?=^#{2,6} |\Z)',text)
+
+
+def _assessment_score_sources_bound(text, dimension):
+    cited=set(cited_evidence_ids(text))
+    if dimension['id']=='control' and dimension['score']==4:
+        by_date=defaultdict(set)
+        records = dimension.get('records', [])
+        for row in records:
+            by_date[row['cutoff']].update(row['evidence_ids'])
+        cell = _cell(text)
+        return (len(by_date) == 2 and all(cited.intersection(ids) for ids in by_date.values())
+                and all(_cell(locator) in cell for locator in _control_score_locators(records, physical_only=True)))
+    return bool(cited.intersection(dimension.get('evidence_ids',[])))
+
+
+def _score_cells(dimension):
+    return [f'{dimension["name"]} {dimension["weight"]}%',
+            str(dimension['score']) if dimension['score'] is not None else '未评分',
+            _score_basis(dimension),
+            SCORE_FOLLOWUP[dimension['id']] if dimension['score'] is None else
+            '按所列原件复核期间、主体与原锚点计算，后续状态另核。']
+
+
+def project_assessment_scores(section, package):
+    """Refresh a saved score panel from the same rubric package as the writer."""
+    if package.get('version')!=VERSION:
+        return section
+    table=_score_table(section)
+    dimensions=package.get('dimensions') or []
+    if not table or not dimensions or aggregate_scores(dimensions)!=package.get('aggregate'):
+        return section
+    lines=table[1].splitlines(keepends=True)
+    rows=[(i,line.strip().strip('|').split('|')) for i,line in enumerate(lines)
+          if line.lstrip().startswith('|')][2:]
+    cells=[_score_cells(d) for d in dimensions]
+    if [items[0].strip() for _,items in rows]!=[items[0] for items in cells]:
+        return section
+    for (i,items),expected,dimension in zip(rows,cells,dimensions):
+        if (len(items)<3 or items[1].strip()!=expected[1]
+                or dimension['score'] is not None and not _assessment_score_sources_bound(items[2],dimension)):
+            line=_table(['维度','分数','依据','下一步'],[expected])[-1]
+            lines[i]=line+('\n' if lines[i].endswith('\n') else '')
+    section=section[:table.start(1)]+''.join(lines)+section[table.end(1):]
+    statement=assessment_score_statement(package['aggregate'])
+    pattern=r'(?m)^(?:公司综合观察分暂不报单点值。|按已披露框架计算的公司综合观察分：)[^\n]+\n?'
+    if re.search(pattern,section):
+        section=re.sub(pattern,lambda m: statement+('\n' if statement and m[0].endswith('\n') else ''),section)
+    elif statement and package['aggregate']['formula'] in section:
+        section=section.replace(package['aggregate']['formula'],statement+'\n\n'+package['aggregate']['formula'],1)
+    control=next(d for d in dimensions if d['id']=='control')
+    if control['score']==4:
+        cutoffs=sorted({row['cutoff'] for row in control['records'] if row['state']=='effective'})
+        if len(cutoffs)==2:
+            periods='、'.join(date.replace('-','年',1).replace('-','月',1)+'日' for date in cutoffs)
+            section=re.sub(r'内控评分采用截至[^。\n]+的(?:两份)?独立审计意见。',
+                           lambda _: f'内控评分采用截至{periods}的两份独立审计意见。',section)
+    return section
+
+
+def assessment_score_statement(aggregate):
+    if aggregate['quality_score'] is not None:
+        return (f'按已披露框架计算的公司综合观察分：{aggregate["quality_score"]}/100。'
+                '该数值仍需结合下述风险事项及适用范围理解。')
+    if aggregate['possible_range']:
+        low, high = aggregate['possible_range']
+        return (f'公司综合观察分暂不报单点值。已评分项原始贡献为{aggregate["known_contribution"]}/100，'
+                f'未评分项仍占{aggregate["unassessed_weight_pct"]}%权重；按未评分项1—5分求得的可能区间为'
+                f'{low}—{high}/100。该区间是待核项造成的数学边界，不能当作已实现分数或置信区间。')
+    return ''
+
+
+def render_assessment(p, *, reviewed_events=()):
     a = p['aggregate']
     lines = ['## 12. ' + TITLE, '', '### 综合判断与评分口径', '', '评价截至：' + p['as_of_date'] + '。以下列示当前评分状态与原始锚点。', '', p['overall_judgment'], '',
              p['score_direction'], '', p['rubric_basis'], '']
     if not p['facts']:
         lines += ['本章尚未取得满足以下评分锚点的公司指标，各维度保留未评分状态；原文披露不直接转换为评分，不能据此补造分数。', '']
-    if a['quality_score'] is not None:
-        lines += ['按已披露框架计算的公司综合观察分：' + str(a['quality_score']) + '/100。该数值仍需结合下述风险事项及适用范围理解。', '']
-    elif a['possible_range']:
-        lines += ['公司综合观察分暂不报单点值。已评分项原始贡献为' + str(a['known_contribution']) + '/100，未评分项仍占'
-                  + str(a['unassessed_weight_pct']) + '%权重；按未评分项1—5分求得的可能区间为'
-                  + '—'.join(map(str, a['possible_range'])) + '/100。该区间是待核项造成的数学边界，不能当作已实现分数或置信区间。', '']
+    statement = assessment_score_statement(a)
+    if statement:
+        lines += [statement, '']
     lines += [a['formula'], '', '### 分项评价与原件依据', '']
     lines += _table(['评估维度/固定权重', '1—5分', '判断依据及边界','补证与核验动作'],
-                    [[d['name'] + ' ' + str(d['weight']) + '%', str(d['score']) if d['score'] is not None else '未评分',
-                      d['reason'] + combined_refs(_sample(d['records'], 2)),
-                      SCORE_FOLLOWUP[d['id']] if d['score'] is None else '按所列原件复核期间、主体与原锚点计算，后续状态另核。'] for d in p['dimensions']])
+                    [_score_cells(d) for d in p['dimensions']])
     lines += ['', '### 已核经营变化、优势与制约', '']
     by_metric = {m: _latest_metric(p['financial_observations'], m) for m in METRICS}
     prof, prof_error = by_metric[METRICS[1]];cash, cash_error = by_metric[METRICS[2]]
@@ -748,16 +927,17 @@ def render_assessment(p):
         lines += ['- 已观察到盈利与经营现金净流入并存，支持当期经营存在现金回流；仍需结合同比变化、受限资金与后续支出判断，不能直接推出现金充裕或全部业务真实。' + combined_refs([prof[0],cash[0]])]
     funding = next(d for d in p['dimensions'] if d['id'] == 'funding')
     if funding['score'] is not None:
-        lines += ['- 已完成的融资体现近期资本执行结果；其募集净额、时间和主体见对应原件，不将该结果外推为所有子公司资金可自由调用。' + refs(funding['records'][0])]
-        lines += ['', '融资完成事实与实际净额按同一原文事件列示，不与拟议额度或其他发行拼接。', '']
-        lines += _table(['完成日期', '原文融资事实及净额（原币种）', '来源定位'], [
+        lines += ['- 已完成的融资体现近期资本执行结果，实际到账或募集净额及相关主体见对应原件。资金用途和可支配范围需另行核对。' + refs(funding['records'][0])]
+        lines += ['', '融资结果和金额按同一原文事件列示。发行总额与募集净额按文件披露区分。', '']
+        lines += _table(['完成日期', '融资结果及金额（原币种）', '来源定位'], [
             [r['funding_date'], r['fact'], refs(r)+('（物理页'+ '、'.join(map(str,r['pages']))+'）' if r.get('pages') else '')]
             for r in funding['records']])
-    periods = {kind: max((r['cutoff'] for r in p['financial_observations'] if r['period_kind'] == kind), default='') for kind in ('annual', 'interim','quarterly')}
+    periods = {kind: max((r['cutoff'] for r in p['financial_observations'] if r['period_kind'] == kind), default='')
+               for kind in ('annual','interim','quarterly','quarterly_cumulative')}
     financial = _sample([r for r in p['financial_observations'] if r['cutoff'] == periods[r['period_kind']]], 6,
                         key=lambda r: (r['cutoff'], r['metric'], r['unit'], r.get('currency','')))
     if financial:
-        lines += ['', '经营指标按年度、中期与单季分别列示，不将半年度或季度数年化，不混用全年、半年和单季增速。'
+        lines += ['', '经营指标按年度、中期、季度累计与单季分别列示。增速均为各自期间的同比。'
                   '指标按原件主体和统计范围列示；专业平台字段按平台所载归因，不能据公司名称解释为母公司单体或已审计数据。', '']
         lines += _table(['文件期／所载主体', '指标', '本期/上年同期（原单位）', '同口径变化/定位'],
                         [[r['period'] + '；' + r['entity'], r.get('source_metric') or r['metric'], r['value'] + ' / ' + r['previous_value'] + ' ' + (r['currency'] if r.get('currency') in {'人民币','港元','美元'} else '') + r['unit'],
@@ -784,12 +964,7 @@ def render_assessment(p):
         lines+=_table(['平台记录日期','原轮次及融资金额','原投资方字段','原始状态与评分用途'],[
             [r['period'],r['platform_fields'].get('融资轮次','源表未载')+'；'+r['platform_fields']['融资金额'],
              r['platform_fields'].get('投资方','源表未载'),r['boundary']+refs(r)] for r in p['platform_observations']])
-    if p.get('non_scoring_observations'):
-        lines += ['', '投资方披露已取得，作为非评分观察保留。以下资金口径属于投资方或基金，不作为目标公司的营业收入、利润、经营现金流或融资净额。', '']
-        lines += _table(['原件与定位', '投资方所载事项原文', '评分边界'], [
-            [r['source_title'] + ('；物理页' + '、'.join(map(str, r['pages'])) if r['pages'] else '') + refs(r),
-             re.sub(r'--- PDF page \d+ ---\s*\d*', '', r['fact']), r['boundary']]
-            for r in p['non_scoring_observations']])
+    lines += render_investment_context(p.get('non_scoring_observations'))
     lines += ['', '### 历史资本事项的当前表述', '']
     if p['capital_status']:
         for r in p['capital_status']:
@@ -801,13 +976,19 @@ def render_assessment(p):
     lines += ['', '### 核心制约与下一步判断条件', '']
     for r in p['risk_signals']:
         lines += ['- ' + r['label'] + '：' + r['evaluation_implication'] + refs(r['fact_record'])]
-    if not p['risk_signals']:
+    if reviewed_events:
+        for event in reviewed_events:
+            record = event['fact_record']
+            actions = [event['label'], record['unknown'], event.get('followup')]
+            lines += ['- ' + '。'.join(value.rstrip('。') for value in actions if value) + '。' + refs(record)]
+        lines += ['', '集团实际敞口应以各事项后续处理结果和可核实的损失、支付或回款为依据，详见第十一章。']
+    elif not p['risk_signals']:
         lines += ['本章未形成可量化的具体风险事件记录，不计算发生概率、损失或公司敞口，也不给默认风险等级。事件核查范围与状态见第十一章。']
     if p['current_roles']:
         dates = sorted({r.get('as_of', '') for r in p['current_roles'] if r.get('as_of')})
         lines += ['', '团队配置已有岗位与任职记录，最近已得任职披露截至' + (dates[-1] if dates else '原件所列时点')
                   + '。这些记录不直接证明执行稳定性或人员能力评分。' + combined_refs(_sample(p['current_roles'], 2))]
-    lines += ['', '下一阶段按各未评分维度的补证动作取得原始指标，分别核对范围、期间和原锚点；已评分项仍须复核后续状态。若发现具体风险，其影响另作判断，不以经营正分抵消；是否推进交易应结合委托方条件。', '',
+    lines += ['', '下一阶段按各未评分维度的补证动作取得原始指标，分别核对范围、期间和原锚点，并复核已评分项的后续变化。', '',
               '### 分项锚点', '']
     for d in p['dimensions']:
         lines += ['- ' + d['name'] + '：' + d['anchors']]
@@ -837,15 +1018,51 @@ def _sample(records, limit, key=None):
     return list(unique.values())[:limit]
 
 
-def assessment_errors(text, p):
+def assessment_score_presentation_errors(text, package):
+    """Check the grades, citations and arithmetic visible in the reader's copy."""
+    dimensions = package.get('dimensions') or []
+    fixed = ('id', 'name', 'weight')
+    if ([tuple(d.get(key) for key in fixed) for d in dimensions]
+            != [tuple(d[key] for key in fixed) for d in RUBRIC]):
+        return ['综合评价维度、顺序或固定权重不一致']
+    try:
+        expected = aggregate_scores(dimensions)
+    except (KeyError, TypeError, ValueError):
+        return ['综合评价评分或原件定位有误']
+    if expected != package.get('aggregate'):
+        return ['分项与综合计算不一致']
+
+    statement = assessment_score_statement(expected)
+    presented = [line.strip() for line in text.splitlines()
+                 if line.strip().startswith(('公司综合观察分暂不报单点值。', '按已披露框架计算的公司综合观察分：'))]
     errors = []
+    if presented != ([statement] if statement else []):
+        errors.append('正文综合观察分或缺项区间与分项计算不一致')
+
+    scoring_table = _score_table(text)
+    if not scoring_table and not expected['assessed_weight_pct']:
+        return errors  # Fully unscored reports may keep the rubric in metadata.
+    rows = []
+    if scoring_table:
+        rows = [line.strip().strip('|').split('|') for line in scoring_table[1].splitlines()
+                if line.lstrip().startswith('|')][2:]
+    expected_cells = [(f'{d["name"]} {d["weight"]}%',
+                       str(d['score']) if d['score'] is not None else '未评分') for d in dimensions]
+    if [tuple(cell.strip() for cell in row[:2]) for row in rows] != expected_cells:
+        return errors + ['正文分项评分或固定权重与原件评分数据不一致']
+    for row, dimension in zip(rows,dimensions):
+        if dimension['score'] is not None and (
+                len(row)<3 or not _assessment_score_sources_bound(row[2],dimension)):
+            errors.append(f'{dimension["name"]}的正文评分缺少对应原件定位')
+    return errors
+
+
+def assessment_errors(text, p, *, reviewed_events=()):
+    errors = assessment_score_presentation_errors(text,p)
     if p['diagnostic']['scored_dimensions'] == 0:
-        errors.append('尚无可按原件和锚点评价的公司分项，需人工复核')
-    if [d['id'] for d in p['dimensions']] != [d['id'] for d in RUBRIC]:
-        errors.append('综合评价维度不完整或顺序不一致')
-    if aggregate_scores(p['dimensions']) != p['aggregate']:
-        errors.append('分项与综合计算不一致')
+        errors.insert(0,'尚无可按原件和锚点评价的公司分项，需人工复核')
     allowed = {e for r in p['facts'] for e in r.get('evidence_ids', [])}
+    allowed.update(eid for event in reviewed_events for eid in event['fact_record'].get('evidence_ids', []))
     if set(cited_evidence_ids(text)) - allowed:
         errors.append('综合评价出现无原件定位的证据编号')
     return errors

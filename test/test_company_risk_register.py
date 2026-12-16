@@ -16,6 +16,32 @@ CHILD = '青禾汽车制造有限公司'
 OTHER = '青禾汽车有限公司'
 
 
+def test_issuer_impairment_notice_keeps_distinct_loss_and_profit_effect():
+    notice = '关于计提资产减值准备的公告'
+    source = {'title': ROOT + notice, 'url': 'https://static.cninfo.com.cn/finalpage/2026-04-18/1.PDF',
+              'content': ROOT + notice, 'source_metadata': {'document_pages': [
+                  {'page': 1, 'text': ROOT + '\n' + notice},
+                  {'page': 4, 'text': '2025 年度，公司信用减值损失和资产减值损失金额合计 363,561,325 元，计\n'
+                                     '入公司 2025 年度利润表，导致公司 2025 年度合并报表归属于母公司所有者的净\n'
+                                     '利润降低 308,677,124 元。'}]}}
+
+    def entries(sources, cutoff='2026-12-03'):
+        result = build_risk_register({}, ROOT, sources, intake={'as_of_date': cutoff})
+        return [entry for entry in result['entries'] if entry['kind'] == 'issuer_impairment_notice']
+
+    result, = entries([source])
+    fact = result['fact_record']
+    assert (fact['loss_amount'], fact['parent_profit_decrease'], fact['page']) == (363561325, 308677124, 4)
+    assert fact['source_url'] == source['url']
+    assert not entries([source], '2026-04-17')
+    assert not entries([{**source, 'url': 'https://news.example.com/article'}])
+    conflict = deepcopy(source)
+    conflict['url'] = source['url'].replace('/1.PDF', '/2.PDF')
+    page = conflict['source_metadata']['document_pages'][1]
+    page['text'] = page['text'].replace('308,677,124', '399,000,000')
+    assert not entries([source, conflict])
+
+
 def report(child=CHILD, year=2025, half=False, pct='96.79 3.21', star=False):
     title = ROOT + str(year) + ('年半年度报告' if half else '年年度报告')
     pages = [{'page': 1, 'text': ROOT + '\n' + title},
@@ -57,6 +83,186 @@ def test_dictionary_exactly_preserves_75_template_questions_and_three_categories
     assert Counter(i['category'] for i in d['items']) == {'组织与管理风险': 23, '业务与运营风险': 24, '行业特殊风险': 28}
     assert all(i['origin'] == 'template' for i in d['items'])
     assert 'B24' in d['template_reference']
+
+
+def test_risk_keeps_original_overall_turnover_with_page_reference():
+    from report_agents.company_source_review import evidence_id
+    from test_company_history import filing
+
+    scope=ROOT+'\n可持续发展（ESG）报告\n报告时间范围：2025年1月1日至2025年12月31日。'
+    table='指标名称 单位 2025 年\n员工总人数 人 19,055\n员工流失率 % 18.50\n'
+    _, source=filing(ROOT,scope+'\n'+table)
+    source['source_metadata']['document_pages']=[{'page':1,'text':scope},{'page':38,'text':table}]
+    p=build(source,notice(ROOT),intake={'as_of_date':'2026-12-03'})
+    md=render_risk_register(p)
+    assert '整体员工流失率为18.50%（PDF 第 38 页）' in md
+    assert p['annual_turnover']['evidence_ids']==[evidence_id(source)]
+    assert '现有资料不足以判断是否异常流失' in md
+    assert not risk_register_errors(md,p)
+
+
+def test_risk_display_lists_same_original_fact_once_and_keeps_both_locators():
+    from report_agents.company_risk_register import _context_sample
+
+    first={'source_url':'https://example.test/a.pdf','entity':ROOT,'period':'2025年年度报告',
+           'fact':'商誉减值测试\n于期末完成。','evidence_ids':['E-000000000001']}
+    copy={**first,'source_url':'https://example.test/b.pdf','fact':'商誉减值测试于期末完成。',
+          'evidence_ids':['E-000000000002']}
+    row,=_context_sample([first,copy])
+    assert set(row['evidence_ids'])=={'E-000000000001','E-000000000002'}
+    assert first['evidence_ids']==['E-000000000001']
+
+
+def test_risk_reuses_issuer_president_handover_and_historical_warnings():
+    annual=report()
+    annual['source_metadata']['document_pages'].extend([
+        {'page':40,'text':'赵一 董事长 男 62 1999/11/28 注 1\n总裁 2025/4/1 注 2'},
+        {'page':42,'text':'董事会于2025年1月1日收到公司董事兼总裁孙三先生提交的书面辞职函，'
+                          '申请辞去所担任的公司总裁职务，其辞职申请自辞职函送达公司董事会之日起生效。'
+                          '公司于1月2日召开董事会会议，决定聘任钱二先生担任公司总裁。'
+                          '公司于2025年3月27日召开董事会会议，公司决定聘任董事长赵一先生兼任公司总裁。'
+                          '钱二先生自2025年4月1日起不再担任公司总裁职务。'},
+    ])
+    title=ROOT+'关于最近五年被证券监管部门和上海证券交易所处罚或采取监管措施及整改情况的公告'
+    warning='2019年1月8日，上海证券交易所对公司及董事会秘书予以口头警示。'
+    suffix='2020年2月28日，上海证券交易所对本公司及董事长予以口头警示。'
+    disclosure=title+'\n'+warning+warning+suffix
+    disclosed={'title':title,'url':'https://static.cninfo.com.cn/finalpage/2020-07-01/1.PDF','content':disclosure,
+               'source_metadata':{'document_pages':[{'page':1,'text':ROOT+'\n'+disclosure}]}}
+    previous=report(year=2024)
+    previous['url']='https://static.cninfo.com.cn/finalpage/2025-03-28/123456.PDF'
+    previous['source_metadata']['document_pages'].append(
+        {'page':42,'text':'赵一 总裁 离任 解任\n孙三 董事、总裁 聘任 新聘任'})
+    package=build(annual,previous,disclosed,intake={'as_of_date':'2026-12-03'})
+    entries={e['kind']:e for e in package['entries']}
+    assert '2024年年报列示赵一离任总裁，孙三新聘任董事、总裁' in entries['president_handover_previous']['fact_record']['fact']
+    assert '钱二担任总裁' in entries['president_handover']['fact_record']['fact']
+    assert '2025-04-01生效' in entries['president_handover']['fact_record']['fact']
+    assert '2次口头警示' in entries['issuer_oral_warning']['fact_record']['fact']
+    assert not risk_register_errors(render_risk_register(package),package)
+    before=build(annual,disclosed,intake={'as_of_date':'2020-06-30'})
+    assert not {'president_handover','issuer_oral_warning'} & {e['kind'] for e in before['entries']}
+
+
+def test_delivery_accepts_risk_synthesis_only_for_displayed_target_original():
+    from report_agents.company_delivery_contract import assess_delivery, report_hash
+
+    official=notice(ROOT)
+    package=build(official)
+    chapter=render_risk_register(package)
+    project=SimpleNamespace(target_name=ROOT,company_flow_version='chapter-flow',
+        company_research_intake={'required_chapters':[11]},
+        company_risk_register_package=package,sources=[official])
+    project.company_document_review={'status':'passed','issues':[],'report_sha256':report_hash(chapter)}
+
+    def check(section):
+        result=assess_delivery(project,section)
+        risk_errors=[e for e in result['errors'] if '第11章' in e and ('必答问题' in e or '目标主体证据' in e)]
+        return result['risk_synthesis_verified'],risk_errors
+
+    assert check(chapter)==(True,[])
+    assert check(chapter+'\n集团整体风险很低。')[0] is False
+    project.sources=[]
+    verified,errors=check(chapter)
+    assert not verified and len(errors)==2
+    project.sources=[official]
+    project.company_risk_register_package={**package,'event_review_pending':[official['url']]}
+    assert check(chapter)[0] is False
+    child=notice(CHILD)
+    child_only=build(child,report())
+    assert child_only['entries']
+    project.sources=[child,report()]
+    project.company_risk_register_package=child_only
+    assert check(render_risk_register(child_only))[0] is False
+
+
+def test_liquidity_risk_reads_only_same_issuer_group_rows_and_annual_cash_flow():
+    filing=report()
+    pages=filing['source_metadata']['document_pages']
+    pages.extend([
+        {'page':89,'text':f'合并资产负债表\n2025年12月31日\n编制单位：{ROOT}\n'
+                           '单位：元 币种：人民币\n项目 附注 2025年12月31日 2024年12月31日\n流动资产合计 100 120'},
+        {'page':90,'text':'流动负债合计 140 130\n母公司资产负债表\n流动资产合计 999 888\n流动负债合计 5 6'},
+        {'page':96,'text':'合并现金流量表\n2025年1—12月\n单位：元 币种：人民币'},
+        {'page':97,'text':'项目 附注 2025年度 2024年度\n经营活动产生的现金流\n量净额 27 -12'
+                          '\n母公司现金流量表\n经营活动产生的现金流量净额 99 88'},
+    ])
+    filing['content']='\n'.join(page['text'] for page in pages)
+    package=build(filing)
+    entry=next(entry for entry in package['entries'] if entry['kind']=='annual_liquidity_gap')
+    record=entry['fact_record']
+    assert record['cutoff']=='2025-12-31' and record['evidence_scope']=='target_direct'
+    assert '超过流动资产40元' in record['fact'] and '净额为27元' in record['fact']
+    assert record['native_rows']['流动负债合计']['page']==90
+    assert '999' not in record['fact'] and '99元' not in record['fact']
+    assert not risk_register_errors(render_risk_register(package),package)
+    mismatch=deepcopy(filing)
+    mismatch['source_metadata']['document_pages'][-4]['text']=pages[-4]['text'].replace(ROOT,OTHER)
+    assert not any(e['kind']=='annual_liquidity_gap' for e in build(mismatch)['entries'])
+    conflict=deepcopy(filing)
+    conflict['url']='https://www.hkexnews.hk/other-copy.pdf'
+    conflict['source_metadata']['document_pages'][-3]['text']=pages[-3]['text'].replace('140 130','143 130')
+    assert not any(e['kind']=='annual_liquidity_gap' for e in build(filing,conflict)['entries'])
+
+    quarter=report(year=2026,half=True)
+    quarter['title']=ROOT+'：公司2026年第三季度报告'
+    quarter['url']='https://static.cninfo.com.cn/finalpage/2026-10-31/123456.PDF'
+    quarter['source_metadata']['document_pages']=[
+        {'page':1,'text':ROOT+'\n'+quarter['title']},
+        {'page':9,'text':'合并资产负债表\n2026年9月30日\n编制单位：'+ROOT+'\n'
+                         '单位：元 币种：人民币 审计类型：未经审计\n项目 2026年9月30日 2025年12月31日\n流动资产合计 90 100'},
+        {'page':10,'text':'流动负债合计 160 140\n母公司资产负债表\n流动资产合计 999 888\n流动负债合计 5 6'},
+        {'page':15,'text':f'合并现金流量表\n编制单位：{ROOT}\n审计类型：未经审计\n'
+                          '单位：元 币种：人民币\n项目 2026年前三季度（1—9月） 2025年前三季度（1—9月）\n'
+                          '经营活动产生的现金流量净额 -35 -50\n母公司现金流量表\n经营活动产生的现金流量净额 777 555'},
+    ]
+    quarter['content']='\n'.join(page['text'] for page in quarter['source_metadata']['document_pages'])
+    latest=build(filing,quarter)
+    interim=next(e['fact_record'] for e in latest['entries'] if e['kind']=='interim_liquidity_gap')
+    assert interim['cutoff']=='2026-09-30' and '未经审计' in interim['period']
+    assert '高于流动资产70元' in interim['fact'] and '同表上年末比较列相差40元' in interim['fact']
+    assert '经营活动现金流量净额为-35元，上年同期为-50元' in interim['fact']
+    assert interim['native_rows']['经营活动产生的现金流量净额']['page']==15
+    assert '777' not in interim['fact']
+    conflicting_cash=deepcopy(quarter)
+    conflicting_cash['url']='https://www.hkexnews.hk/2026-10-31/quarter-copy.pdf'
+    copy_page=conflicting_cash['source_metadata']['document_pages'][-1]
+    copy_page['text']=copy_page['text'].replace('-35 -50','-30 -50')
+    disagreement=next(e for e in build(filing,quarter,conflicting_cash)['entries'] if e['kind']=='interim_liquidity_gap')
+    assert '现金流量净额' not in disagreement['fact_record']['fact']
+    assert '999' not in interim['fact'] and '2025年度经营活动现金流量净额为27元' in render_risk_register(latest)
+    assert not risk_register_errors(render_risk_register(latest),latest)
+    assert not any(e['kind']=='interim_liquidity_gap' for e in build(filing,quarter,intake={'as_of_date':'2026-08-01'})['entries'])
+    assert not any(e['kind']=='interim_liquidity_gap' for e in build(filing,quarter,intake={'as_of_date':'2026-10-15'})['entries'])
+    quarter['source_metadata']['document_pages'][-2]['text']=quarter['source_metadata']['document_pages'][-2]['text'].replace('160 140','160 139')
+    assert not any(e['kind']=='interim_liquidity_gap' for e in build(filing,quarter)['entries'])
+
+
+def test_platform_risk_keeps_awards_separate_and_does_not_infer_recovery():
+    from report_agents.company_risk_register import platform_receivable_case
+
+    number='（2021）京0108民初46163号'
+    case={'案号':number,'案由':'房屋租赁合同纠纷','裁判日期':'2022-05-10',
+          '发布日期':'2022-07-15','当事人':{'原告':[ROOT],'被告':[OTHER]},'案件金额':'15242088.78',
+          '裁判结果':f'一、{OTHER}向{ROOT}支付租金及占用费13520859.98元；'
+                     f'二、{OTHER}向{ROOT}支付逾期违约金13389664.85元；三、驳回其他诉讼请求。'}
+
+    def original(item,url='https://example.test/judgment'):
+        return {'title':'专业平台裁判摘要','url':url,
+                'source_metadata':{'tool':'get_judicial_documents','entity_validation':'verified'},
+                'content':json.dumps({'企业名称':ROOT,'裁判文书':[item]},ensure_ascii=False)}
+    source=original(case)
+    package=build(source)
+    text=render_risk_register(package)
+    assert '13,520,859.98元' in text and '13,389,664.85元' in text and '15,242,088.78' not in text
+    assert '实际回款与现行执行状态待核' in text and '平台列目标公司为原告' in text
+    assert not risk_register_errors(text,package)
+    assert not platform_receivable_case(ROOT,[source],'2022-06-01',set())
+    assert not platform_receivable_case(ROOT,[source],'2025-01-01',{number})
+    wrong_role=original({**case,'当事人':{'被告':[ROOT],'原告':[OTHER]}})
+    assert not platform_receivable_case(ROOT,[wrong_role],None,set())
+    changed=original({**case,'裁判结果':case['裁判结果'].replace('13520859','23520859')},'https://example.test/mirror')
+    assert not platform_receivable_case(ROOT,[source,changed],None,set())
 
 
 def test_platform_cloud_and_ai_questions_extend_scope_without_changing_75_items_or_scoring_absence():
@@ -400,3 +606,20 @@ def test_no_target_company_constant_in_generic_builder(name):
     if name.endswith('有限公司'):
         assert len(recalls(p)) == 1
     assert '比亚迪' not in text and '青禾制造股份有限公司' not in text
+
+
+def test_risk_post_balance_sheet_bond_does_not_adjust_period_end_cash():
+    from report_agents.company_risk_register import subsequent_debt_funding_entries
+
+    title=ROOT+'关于科技创新债券发行结果的公告'
+    text=(ROOT+'\n'+title+'\n近日，公司发行了2026年度第一期科技创新债券，发行总额为人民币5亿元，'
+          '募集资金已于2026年10月10日到账。\n债券期限 5 年\n票面利率 1.98%')
+    original={'title':title,'url':'https://static.cninfo.com.cn/finalpage/2026-10-11/120000.PDF',
+              'content':text,'source_metadata':{'document_pages':[{'page':1,'text':text}]}}
+    interim={'fact_record':{'cutoff':'2026-09-30'}}
+    entry,=subsequent_debt_funding_entries(ROOT,[original],{},interim,'2026-10-12')
+    assert '2026-10-10到账' in entry['fact_record']['fact']
+    assert '期限5年、票面利率1.98%' in entry['fact_record']['fact']
+    assert '期末余额按原报告列示' in entry['assessment']
+    assert not list(subsequent_debt_funding_entries(ROOT,[original],{},interim,'2026-10-10'))
+    assert not list(subsequent_debt_funding_entries(ROOT,[original],{},{'fact_record':{'cutoff':'2026-10-10'}},'2026-10-12'))

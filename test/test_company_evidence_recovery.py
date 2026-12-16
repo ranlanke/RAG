@@ -123,6 +123,66 @@ def test_native_context_conflict_clarifies_without_broad_rewrite():
     assert out['facts']
 
 
+@pytest.mark.parametrize('repair_ok',[True,False])
+def test_duplicate_source_verdicts_are_repaired_or_remain_pending_without_paid_replay(repair_ok):
+    p,sel=candidates('平台字段：原值');doc=sel['prepared'][0][0];calls=[]
+    def invoke(role,prompt,trace):
+        calls.append(role)
+        decisions=[{'evidence_id':doc['evidence_id'],'disposition':'accepted','reason':'明确范围'}]
+        if len(calls)==1 or not repair_ok:
+            decisions.append({'evidence_id':doc['evidence_id'],'disposition':'no_relevant_claim','reason':'矛盾判断'})
+        return json.dumps({'decisions':decisions,'facts':[selected(doc)],
+            'window_reviews':[{'evidence_id':doc['evidence_id'],'window_id':w['window_id'],
+                'disposition':'accepted'} for w in doc['windows']]})
+    from copy import deepcopy
+    first=build_corpus_review(p,{'facts':[]},{6:'title'},invoke,lambda *a,**k:None,prepared=deepcopy(sel['prepared']))
+    assert calls==['公司全量原文分析 Agent','公司原文判断冲突澄清']
+    assert bool(first['facts']) is repair_ok
+    assert first['diagnostic']['all_candidate_windows_reviewed'] is repair_ok
+    if not repair_ok:
+        assert first['source_review']['1']['state']=='review_incomplete'
+        assert first['review_receipts'][0]['response']['pending_source_decisions']==[doc['evidence_id']]
+    p.company_corpus_analysis_cache=first
+    def forbidden(*args):
+        calls.append('forbidden_retry')
+        raise AssertionError('unchanged_verdict_retry')
+    second=build_corpus_review(p,{'facts':[]},{6:'title'},forbidden,lambda *a,**k:None,prepared=deepcopy(sel['prepared']))
+    assert second['facts']==first['facts']
+    assert second['diagnostic']['all_candidate_windows_reviewed'] is repair_ok
+    assert len(calls)==2
+
+
+def test_split_child_negative_verdict_cannot_erase_another_childs_supported_fact():
+    p,sel=candidates(('第一段完整原文。'*40)+'\n\n'+('末段原文。'*50))
+    first_id=sel['prepared'][0][0]['windows'][0]['window_id'];calls=[]
+    def invoke(role,prompt,trace):
+        batch=json.loads(prompt.rsplit('资料：\n',1)[1])['originals'];calls.append(role)
+        if sum(len(d['windows']) for d in batch)>1:
+            exc=RuntimeError('context_length_exceeded');exc.status_code=413;raise exc
+        useful=any(w['window_id']==first_id for d in batch for w in d['windows'])
+        verdict='accepted' if useful else 'no_relevant_claim'
+        return json.dumps({'decisions':[{'evidence_id':d['evidence_id'],'disposition':verdict,'reason':'本窗口判断'} for d in batch],
+            'facts':[selected(d,window=w) for d in batch for w in d['windows']] if useful else [],
+            'window_reviews':[{'evidence_id':d['evidence_id'],'window_id':w['window_id'],
+                'disposition':verdict} for d in batch for w in d['windows']]})
+    out=build_corpus_review(p,{'facts':[]},{6:'title'},invoke,lambda *a,**k:None,prepared=sel['prepared'])
+    assert len(out['facts'])==1 and not out['rejected_selections']
+    assert out['diagnostic']['all_candidate_windows_reviewed']
+    assert calls==['公司全量原文分析 Agent']*3
+
+
+def test_malformed_paid_source_clarification_is_not_requested_again():
+    from report_agents.company_reading_recovery import resolve_reading_response
+    p,sel=candidates('平台字段：原值');batch=sel['prepared'][0];eid=batch[0]['evidence_id'];calls=[]
+    proposed={'decisions':[{'evidence_id':eid,'disposition':d} for d in ['accepted','no_relevant_claim']],
+        'facts':[],'window_reviews':[]}
+    def invoke(*args):calls.append(args[0]);return 'invalid JSON'
+    first=resolve_reading_response(p,batch,proposed,invoke,'原文')
+    second=resolve_reading_response(p,batch,first,invoke,'原文')
+    assert calls==['公司原文判断冲突澄清']
+    assert first['pending_source_decisions']==second['pending_source_decisions']==[eid]
+
+
 def test_complete_platform_raw_envelopes_are_saved_and_indexed_without_table_clipping(tmp_path,monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
@@ -247,6 +307,26 @@ def test_context_overflow_splits_without_dropping_tail_and_reuses_successful_chi
     assert all(not part['error'] for part in out['review_receipts'][0]['response']['split_manifest'])
 
 
+def test_native_utf8_batch_is_split_before_dispatch_and_replayed_without_new_calls():
+    raw='\n\n'.join(('第'+str(i)+'段完整原文。')*120 for i in range(14))
+    p,sel=candidates(raw);seen=[]
+    expected={(d['evidence_id'],w['window_id']) for d in sel['prepared'][0] for w in d['windows']}
+    def invoke(role,prompt,trace):
+        assert len(prompt.encode('utf-8'))<=54000
+        batch=json.loads(prompt.rsplit('资料：\n',1)[1])['originals'];seen.extend(batch)
+        return json.dumps({'decisions':[{'evidence_id':d['evidence_id'],'disposition':'accepted','reason':'完整原文'} for d in batch],
+            'facts':[selected(d,window=w) for d in batch for w in d['windows']],
+            'window_reviews':[{'evidence_id':d['evidence_id'],'window_id':w['window_id'],'disposition':'accepted'} for d in batch for w in d['windows']]})
+    out=build_corpus_review(p,{'facts':[]},{6:'title'},invoke,lambda *a,**k:None,prepared=sel['prepared'])
+    assert {(d['evidence_id'],w['window_id']) for d in seen for w in d['windows']}==expected
+    assert any(r['response'].get('split_manifest') for r in out['review_receipts'])
+    assert not out['rejected_selections']
+    p.company_corpus_analysis_cache=out
+    def forbidden(*args):raise AssertionError('successful native batch repeated')
+    replay=build_corpus_review(p,{'facts':[]},{6:'title'},forbidden,lambda *a,**k:None,prepared=sel['prepared'])
+    assert replay['facts']==out['facts'] and all(r['attempts']==0 for r in replay['review_receipts'])
+
+
 def test_source_decision_does_not_claim_unacknowledged_tail_was_read():
     p,sel=candidates(('开头原文。'*50)+'\n\n'+('末尾原文。'*50));doc=sel['prepared'][0][0]
     calls=[]
@@ -255,7 +335,7 @@ def test_source_decision_does_not_claim_unacknowledged_tail_was_read():
         return json.dumps({'decisions':[{'evidence_id':doc['evidence_id'],'disposition':'no_relevant_claim','reason':'仅看开头'}],
             'facts':[],'window_reviews':[{'evidence_id':doc['evidence_id'],'window_id':doc['windows'][0]['window_id'],'disposition':'no_relevant_claim'}]})
     result=build_corpus_review(p,{}, {},invoke,lambda *a,**k:None,prepared=sel['prepared'])
-    assert len(calls)==2
+    assert len(calls)==3 and any('格式恢复' in role for role in calls)
     assert result['diagnostic']['all_candidate_windows_reviewed'] is False
     assert result['source_review']['1']['unread_ranges']
     assert result['review_receipts'][0]['response']['pending_window_reviews']
@@ -296,10 +376,20 @@ def test_page_context_is_bound_into_fact_and_changed_pixels_invalidate_receipt()
 
 def test_supplemented_shared_reading_invalidates_prior_chapter_even_with_same_native_bytes(tmp_path,monkeypatch):
     f,_,_=flow(tmp_path,monkeypatch,[source()])
-    before=f.selection(6)['input_sha256']
-    f.journal.data['shared_read_receipts']={'bound-batch':{'response':{'facts':[]}}}
-    after=f.selection(6)['input_sha256'];assert after!=before
-    f.journal.data['shared_read_receipts']['bound-batch']['response']['facts']=[{'statement_id':'new-native-proof'}]
+    selected=f.selection(6)
+    doc=selected['prepared'][0][0];window=doc['windows'][0]
+    locator={'evidence_id':doc['evidence_id'],'window_id':window['window_id'],
+             'start':window['start'],'end':window['end'],'native_window_sha256':window['native_window_sha256']}
+    other={**locator,'window_id':'unselected-window'}
+    facts=[{**locator,'quote':'已定位原文'},{**other,'quote':'另一段原文'}]
+    shared=f.journal.data.setdefault('shared_read_receipts',{})
+    shared['other-batch']={'window_manifest':[other],'response':{'facts':[facts[1]]}}
+    assert f.selection(6)['input_sha256']==selected['input_sha256']
+    shared['bound-batch']={'window_manifest':[locator,other],'response':{'facts':facts}}
+    after=f.selection(6)['input_sha256'];assert after!=selected['input_sha256']
+    facts[1]['quote']='只更新未选范围'
+    assert f.selection(6)['input_sha256']==after
+    facts[0]['quote']='更新本章对应范围'
     assert f.selection(6)['input_sha256']!=after
 
 
@@ -364,6 +454,20 @@ def test_unread_window_format_failure_is_durable_and_resume_repairs_only_the_rec
     done=complete_window_reviews([doc],original,bounded_company_invoke(repair),journal=restored)
     assert resumed==['公司窗口阅读回执格式恢复'] and not done['pending_window_reviews']
     assert not done['window_review_receipt']['format_pending'] and not done['facts']
+
+
+def test_facts_without_window_receipts_trigger_one_targeted_repair():
+    from report_agents.company_reading_recovery import complete_window_reviews
+    _,sel=candidates('原表字段：0');doc=sel['prepared'][0][0]
+    calls=[]
+    def invoke(role,prompt,trace):
+        calls.append(role)
+        if role=='公司未确认窗口补读':return json.dumps({'facts':[]})
+        return json.dumps({'window_reviews':[{'evidence_id':doc['evidence_id'],
+            'window_id':w['window_id'],'disposition':'accepted','reason':'逐窗已读'} for w in doc['windows']]})
+    done=complete_window_reviews([doc],{'facts':[]},invoke)
+    assert calls==['公司未确认窗口补读','公司窗口阅读回执格式恢复']
+    assert not done['pending_window_reviews']
 
 
 def test_window_format_repair_cannot_approve_foreign_ids():

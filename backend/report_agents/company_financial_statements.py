@@ -62,6 +62,32 @@ def fiscal_report_period(raw):
 
 _MONEY = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 _CELL = re.compile(r'[-+]?' + _MONEY + r'|\(' + _MONEY + r'\)|[—-]')
+_EXPENSES = r'销售费用|管理费用|研发费用|财务费用'
+_ANNUAL_EXPENSE_HEADER = re.compile(
+    r'(?m)^[ \t]*合并利润表[ \t]*\n[ \t]*(?P<year>20\d{2})\s*年\s*1\s*[—–－-]\s*12\s*月[ \t]*\n'
+    r'[ \t]*单位\s*[:：]\s*元[ \t]+币种\s*[:：]\s*人民币[ \t]*\n'
+    r'[ \t]*项目[ \t]+附注[ \t]+(?P=year)\s*年度[ \t]+(?P<prior>20\d{2})\s*年度[ \t]*\n')
+_EXPENSE_LINE = re.compile(
+    rf'(?m)^[ \t]*(?P<label>{_EXPENSES})[ \t]+(?:[一二三四五六七八九十]+[、.]\d+[ \t]+)?'
+    rf'(?P<current>[-+]?{_MONEY})[ \t]+(?P<previous>[-+]?{_MONEY})[ \t]*$')
+
+
+def annual_expense_statements(pages, target):
+    """Read annual expense rows only under an explicit RMB group statement."""
+    front = '\n'.join(p['text'] for p in pages[:8])
+    if not issuer_anchor(front, target)['matched']:
+        return
+    for page in pages:
+        text = match_text(page['text'])
+        for heading in _ANNUAL_EXPENSE_HEADER.finditer(text):
+            if int(heading['year'])-int(heading['prior']) != 1:
+                continue
+            body = re.split(r'(?m)^\s*(?:母公司利润表|合并现金流量表|合并利润表)\s*$',
+                            text[heading.end():heading.end()+3200], maxsplit=1)[0]
+            rows = list(_EXPENSE_LINE.finditer(body))
+            values = {m['label']:m['current'] for m in rows}
+            if len(rows)==len(values) and values:
+                yield int(heading['year']), page['page'], values
 
 
 def _value(cell):
@@ -171,6 +197,157 @@ def consolidated_statement_rows(pages, target, base, period, cutoff, metrics):
                                mode=quarter['audit_status']+'季度合并报表原币列；季度同比不与全年/半年混算，普通股利润与公司股东利润分别核对')
                 rows.append(row)
                 break
+    return rows
+
+
+_LIQUIDITY_AMOUNT=r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
+
+
+_OPERATING_CASH_ROWS = ('经营活动产生的现金流量净额','经营活动现金流入小计','经营活动现金流出小计')
+
+
+def _group_statement_rows(pages, target, title, labels, columns, *, unaudited=False):
+    heading=re.compile(r'(?m)^[ \t]*'+title+r'[ \t]*$')
+    boundary=re.compile(r'(?m)^[ \t]*(?:母公司|合并)(?:资产负债|利润|损益|现金流量|所有者权益变动)表[ \t]*$')
+    aliases = labels if isinstance(labels,dict) else {label:r'\s*'.join(map(re.escape,label)) for label in labels}
+    patterns={label:re.compile(r'(?m)^[ \t]*'+pattern
+                              +r'[ \t]+(?:[一二三四五六七八九十]+[、,]\d+[ \t]+)?'
+                              +r'('+_LIQUIDITY_AMOUNT+r')[ \t]+('+_LIQUIDITY_AMOUNT+r')[ \t]*$')
+              for label,pattern in aliases.items()}
+    values={}
+    for index,page in enumerate(pages):
+        text=page['text']
+        start=heading.search(text)
+        if not start:
+            continue
+        following=[page]
+        for extra in pages[index+1:index+5]:
+            if extra['page']!=following[-1]['page']+1:
+                break
+            following.append(extra)
+        parts=[text[start.end():]]+[p['text'] for p in following[1:]]
+        header=boundary.split('\n'.join(parts)[:570],maxsplit=1)[0]
+        if not (re.search(r'单位\s*[:：]\s*元\s*币种\s*[:：]\s*人民币',header) and re.search(columns,header)):
+            continue
+        company=re.search(r'编制单位\s*[:：]\s*'+re.escape(target)+r'(?=\s|$)',header)
+        if title=='合并资产负债表' and not company:
+            continue
+        if unaudited and not (company and re.search(r'审计类型\s*[:：]\s*未经审计',header)):
+            continue
+        for part,original in zip(parts,following):
+            next_statement=boundary.search(part)
+            body=part[:next_statement.start()] if next_statement else part
+            for label,pattern in patterns.items():
+                for m in pattern.finditer(body):
+                    if label in values:
+                        return {}
+                    values[label]=(Decimal(m[1].replace(',','')),Decimal(m[2].replace(',','')),original['page'],m[0].strip())
+            if next_statement:
+                break
+    return values
+
+
+
+def annual_parent_operating_rows(pages,target,year):
+    """Read the legal parent's profit and cash flow statements with explicit column years."""
+    annual=fr'{year}\s*年度\s+{year-1}\s*年度'
+    revenue=r'\s*'.join(map(re.escape,'一、营业收入'))
+    profit=(r'\s*'.join(map(re.escape,'四、净利润'))+
+            r'\s*[（(]\s*净\s*亏\s*损\s*以\s*[“"]?[－−-][”"]?\s*号\s*填\s*列\s*[）)]'
+            r'(?:[ \t]*\n[ \t]*)?')
+    income=_group_statement_rows(pages,target,'母公司利润表',{'营业收入':revenue,'净利润':profit},annual)
+    operating=r'\s*'.join(map(re.escape,_OPERATING_CASH_ROWS[0]))+r'(?:[ \t]*\n[ \t]*)?'
+    cash=_group_statement_rows(pages,target,'母公司现金流量表',{_OPERATING_CASH_ROWS[0]:operating},annual)
+    return {**income,**cash}
+
+
+def annual_liquidity_snapshot(pages, target, year):
+    """Read year-end current balances and annual cash flow from original group statements."""
+    year_end=fr'{year}\s*年\s*12\s*月\s*31\s*日\s+{year-1}\s*年\s*12\s*月\s*31\s*日'
+    annual=fr'{year}\s*年度\s+{year-1}\s*年度'
+    balances=_group_statement_rows(pages,target,'合并资产负债表',('流动资产合计','流动负债合计'),year_end)
+    if len(balances)!=2:return None
+    cash=_group_statement_rows(pages,target,'合并现金流量表',(_OPERATING_CASH_ROWS[0],),annual)
+    return {**balances,**cash}
+
+
+def annual_operating_cash_rows(pages, target, year):
+    """Read and reconcile the original group cash rows, including consecutive pages."""
+    annual=fr'{year}\s*年度\s+{year-1}\s*年度'
+    rows=_group_statement_rows(pages,target,'合并现金流量表',_OPERATING_CASH_ROWS,annual)
+    if not all(label in rows for label in _OPERATING_CASH_ROWS):
+        return None
+    net, inflow, outflow=(rows[label] for label in _OPERATING_CASH_ROWS)
+    if any(inflow[i]<0 or outflow[i]<0 or inflow[i]-outflow[i]!=net[i] for i in (0,1)):
+        return None
+    return net,inflow,outflow
+
+
+def annual_operating_cash_totals(pages, target, year):
+    """Read the three original totals when they share the page cited by callers."""
+    rows=annual_operating_cash_rows(pages,target,year)
+    if not rows:
+        return None
+    net,inflow,outflow=rows
+    if net[2]!=inflow[2] or net[2]!=outflow[2]:
+        return None
+    return net[0]-net[1],inflow[0]-inflow[1],outflow[1]-outflow[0],net[2]
+
+
+def interim_liquidity_snapshot(pages, target, cutoff):
+    """Read the interim balance and its previous year-end comparative column."""
+    year, month, day = map(int, cutoff.split('-'))
+    dates=fr'{year}\s*年\s*0?{month}\s*月\s*{day}\s*日\s+{year-1}\s*年\s*12\s*月\s*31\s*日'
+    balances=_group_statement_rows(pages,target,'合并资产负债表',('流动资产合计','流动负债合计'),dates)
+    return balances if len(balances)==2 else None
+
+
+def interim_operating_cash_flow(pages, target, year, month):
+    """Read cumulative group operating cash, never the single quarter or parent company."""
+    label = {3:'(?:年)?(?:第一季度|一季度)', 6:'(?:年)?(?:半年度|上半年)', 9:'(?:年)?前三季度'}.get(month)
+    if not label:
+        return None
+    span = fr'\s*[（(]\s*1\s*[-—–至]\s*{month}\s*月\s*[）)]'
+    columns = (fr'{year}\s*{label}{span}\s+{year-1}\s*{label}{span}')
+    rows = _group_statement_rows(pages,target,'合并现金流量表',(_OPERATING_CASH_ROWS[0],),columns,unaudited=True)
+    return rows.get('经营活动产生的现金流量净额')
+
+
+def a_share_quarter_financials(pages, target, base, cutoff, metrics):
+    """Read a quarter's cumulative statements. None means another filing type."""
+    cover = re.sub(r'\s+','','\n'.join(page['text'] for page in pages[:2]))
+    filing = re.search(re.escape(re.sub(r'\s+','',target))+r'(20\d{2})年(第一|第三)季度报告',cover)
+    if not filing:
+        return None
+    year = int(filing[1])
+    month, quarter = {'第一':(3,'第一季度'),'第三':(9,'前三季度')}[filing[2]]
+    end_day = {3:31, 9:30}[month]
+    if cutoff != f'{year}-{month:02d}-{end_day}':
+        return []
+    span=fr'\s*[（(]\s*1\s*[-—–至]\s*{month}\s*月\s*[）)]'
+    columns=fr'{year}\s*年?\s*{quarter}{span}\s+{year-1}\s*年?\s*{quarter}{span}'
+    labels={
+        metrics[0]:r'(?:其中\s*[:：]\s*)?营\s*业\s*收\s*入',
+        metrics[1]:r'(?:1\s*[.、．]\s*)?归属于母公司(?:股东|所有者)的净利\s*润'
+                   r'(?:\s*[（(]净亏损[^）)]{0,35}[）)])?',
+    }
+    income=_group_statement_rows(pages,target,'合并利润表',labels,columns,unaudited=True)
+    cash=interim_operating_cash_flow(pages,target,year,month)
+    if set(income)!=set(labels) or not cash:
+        return []
+    period=f'{year}年1—{month}月累计（{quarter}，未经审计）'
+    rows=[]
+    for metric,(current,prior,page,quote) in {**income,metrics[2]:cash}.items():
+        yoy=(current/prior-1)*100 if prior>0 else None
+        rows.append({**base,'kind':'financial_metric','metric':metric,'source_metric':metric,'value':f'{current:,f}',
+                     'previous_value':f'{prior:,f}','unit':'元','currency':'人民币',
+                     'period':period,'cutoff':cutoff,'period_kind':'quarterly_cumulative',
+                     'statement_scope':'consolidated_group','statistical_scope':'合并报表',
+                     'page':page,'evidence_quote':quote,'audit_status':'未经审计',
+                     'printed_yoy_conflict':False,'yoy_basis':'由累计合并报表两期列计算',
+                     'yoy':f'{round(yoy,2)}%' if yoy is not None else '',
+                     'computed_yoy_pct':str(round(yoy,4)) if yoy is not None else None,
+                     'fact':f'{metric}：本期{current:,f}元，上年同期{prior:,f}元。'})
     return rows
 
 

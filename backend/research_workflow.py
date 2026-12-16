@@ -77,6 +77,7 @@ PERSON_IDENTITY_POLICY_VERSION = "person-identity-v4-context"
 INDUSTRY_CLEANING_VERSION = "industry-evidence-v30-source-context"
 INDUSTRY_REPORT_VERSION = "industry-report-evidence-v71-focus-depth"
 COMPANY_REPORT_VERSION = "company-report-evidence-v150-sequential-chapter-flow"
+_COMPANY_WORD_RENDER_LOCK = threading.Lock()
 
 
 def company_source_fingerprint(sources):
@@ -706,26 +707,55 @@ class ResearchWorkflow:
             _emit(emit, "llm", role, "人物报告轻量总编超时或失败，保留章节草稿", str(exc), status="fallback")
             return ""
 
-    def _get_company_report_editor_model(self, *, profile='editor'):
+    def _get_company_report_editor_model(self, *, profile='editor', visual_model=None, visual_timeout=None):
         profiles={'editor':('_company_report_editor_model','COMPANY_REPORT_EDITOR'),
                   'main_focus':('_company_main_focus_model','COMPANY_MAIN_FOCUS'),
                   'analysis':('_company_analysis_model','COMPANY_ANALYSIS')}
         if profile not in profiles:
             raise ValueError('invalid_company_editor_profile')
         attribute,prefix=profiles[profile]
+        isolated=bool(visual_model) or (profile=='editor' and os.getenv('COMPANY_RELAY_ISOLATED_TRANSPORT_ENABLED',
+            'true' if getattr(self,'company_progressive_transport',False) else 'false').lower() in {'true','1','on'})
+        protected=getattr(self,'company_bounded_report_transport',False)
+        cap=_env_int('COMPANY_RELAY_MAX_OUTPUT_TOKENS',12288,1024,32768) if protected or isolated else None
+        completion_limit=_env_int(prefix+'_MAX_COMPLETION_TOKENS',0,0,131072)
+        if cap is not None:
+            completion_limit=min(completion_limit or cap,cap,2400 if visual_model else cap)
+        limit_key=(isolated,completion_limit)
+        cached_limit_attribute=attribute+'_limit_key'
         cached = getattr(self, attribute, None)
-        if cached is not None:
+        if not visual_model and cached is not None and getattr(self,cached_limit_attribute,None)==limit_key:
             return cached
         api_key = os.getenv("ARK_API_KEY")
         model_name = os.getenv("MODEL")
         base_url = os.getenv("BASE_URL")
         if not api_key or not model_name:
             return None
-        completion_limit=_env_int(prefix+'_MAX_COMPLETION_TOKENS',0,0,131072)
         reasoning_effort=os.getenv(prefix+'_REASONING_EFFORT','').strip().lower()
         thinking_budget=_env_int(prefix+'_THINKING_BUDGET',0,0,262144)
         if thinking_budget and reasoning_effort:
             raise ValueError('company_thinking_budget_conflicts_with_reasoning_effort')
+        if isolated:
+            from report_agents.company_relay_model import IsolatedCompanyRelayModel
+            relay_thinking_type=os.getenv('COMPANY_RELAY_THINKING_TYPE') or None
+            model=IsolatedCompanyRelayModel(model=model_name,
+                base_url=os.getenv('COMPANY_RELAY_PREFERRED_BASE_URL') or base_url,api_key=api_key,
+                max_tokens=completion_limit,reasoning_effort=os.getenv(
+                    'COMPANY_RELAY_REASONING_EFFORT','' if relay_thinking_type else reasoning_effort or ('' if thinking_budget else 'low')),
+                thinking_budget=thinking_budget,
+                thinking_type=relay_thinking_type,
+                json_mode=os.getenv('COMPANY_RELAY_JSON_MODE_ENABLED','false').lower()=='true',
+                compact_json=os.getenv('COMPANY_RELAY_COMPACT_JSON_ENABLED','false').lower()=='true',
+                progress_watchdog=os.getenv('COMPANY_RELAY_PROGRESS_WATCHDOG_ENABLED','false').lower()=='true',
+                header_seconds=_env_int('COMPANY_RELAY_HEADER_SECONDS',60,10,180),
+                first_token_seconds=_env_int('COMPANY_RELAY_FIRST_TOKEN_SECONDS',90,10,180),
+                idle_seconds=_env_int('COMPANY_RELAY_IDLE_SECONDS',20,5,120),
+                provider_model=visual_model or os.getenv('COMPANY_RELAY_PREFERRED_MODEL') or model_name,
+                deadline_seconds=visual_timeout or _env_int('COMPANY_RELAY_REQUEST_DEADLINE_SECONDS',180,30,600))
+            if not visual_model:
+                setattr(self,attribute,model)
+                setattr(self,cached_limit_attribute,limit_key)
+            return model
         model = init_chat_model(
             model=model_name,
             model_provider="openai",
@@ -742,13 +772,18 @@ class ResearchWorkflow:
             **({'extra_body':{'thinking_budget':thinking_budget,'enable_thinking':True}} if thinking_budget else {}),
         )
         setattr(self, attribute, model)
+        setattr(self,cached_limit_attribute,limit_key)
         return model
 
-    def _invoke_company_report_editor(self, role: str, prompt: str, emit: TraceEmitter | None = None, usage_sink=None) -> str:
+    def _invoke_company_report_editor(self, role: str, prompt: str, emit: TraceEmitter | None = None, usage_sink=None,
+                                      *, visual_model=None, visual_timeout=None) -> str:
         """Use a dedicated, bounded editor request for company-report batches."""
         try:
-            model = (self._get_company_report_editor_model(profile='main_focus')
-                     if role.startswith('公司主报告事实选择') else self._get_company_report_editor_model())
+            if visual_model:
+                model = self._get_company_report_editor_model(visual_model=visual_model, visual_timeout=visual_timeout)
+            else:
+                model = (self._get_company_report_editor_model(profile='main_focus')
+                         if role.startswith('公司主报告事实选择') else self._get_company_report_editor_model())
         except Exception as exc:
             from report_agents.company_transport import CompanyModelUnavailable,safe_identifier
             raise CompanyModelUnavailable(diagnostic={'category':'configuration','exception_type':safe_identifier(type(exc).__name__),
@@ -1021,6 +1056,9 @@ class ResearchWorkflow:
             # All company entry points (including resume and second stage)
             # share the chapter loop; no switch back to whole-report collection.
             from company_chapter_flow import run_company_chapters
+            balance_resume_token=(intake or {}).get('_company_balance_resume_token')
+            if balance_resume_token:
+                normalized_intake['_company_balance_resume_token']=balance_resume_token
             return run_company_chapters(self,db,project,normalized_intake,emit,pause_requested)
 
         resume_enabled = os.getenv("WORKFLOW_RESUME_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -2332,7 +2370,7 @@ class ResearchWorkflow:
     ) -> dict[str, Any]:
         modules = intake.get("focus_modules") or []
         if isinstance(modules, str):
-            modules = [item.strip() for item in re.split(r"[,锛孿n]", modules) if item.strip()]
+            modules = [item.strip() for item in re.split(r"[,，\n]", modules) if item.strip()]
         target_name = (intake.get("company_name") or intake.get("target_name") or project.target_name or project.title).strip()
         industry = (intake.get("industry") or project.industry or "").strip()
         industry_requested = str(intake.get("target_type") or project.target_type or "").lower() in {"industry", "sector", "market", "行业", "赛道", "目标行业"}
@@ -2372,7 +2410,7 @@ class ResearchWorkflow:
             "focus_entities": (intake.get("focus_entities") or "").strip(),
             "industry": industry,
             "region": (intake.get("region") or "").strip(),
-            "research_type": (intake.get("research_type") or "鍟嗕笟灏借皟").strip(),
+            "research_type": (intake.get("research_type") or "商业尽调").strip(),
             "focus_modules": modules,
             "ai_search_enabled": bool(intake.get("ai_search_enabled", FIXED_AI_SEARCH_ENABLED)),
             "special_requirements": (intake.get("special_requirements") or project.description or "").strip(),
@@ -2545,6 +2583,7 @@ class ResearchWorkflow:
         target = str(prepared.get("target_name") or project.target_name or project.title or "").strip()
         if target_type == "industry":
             return prepared
+        official = self._requested_company_credit_code(prepared)
         if target_type == "person":
             affiliation = str(prepared.get("affiliation") or "").strip()
             company_match = re.search(
@@ -2579,14 +2618,17 @@ class ResearchWorkflow:
             candidates = [item for item in candidates if re.sub(r"\s+", "", item) != person_key]
         else:
             associated_company = ""
-            candidates = self._structured_entity_candidates(project, prepared, target)
+            candidates = list(dict.fromkeys((official, target))) if official and target else (
+                self._structured_entity_candidates(project, prepared, target)
+            )
         if candidates:
+            company_name = target if official and target else candidates[0]
             prepared["structured_target_candidates"] = candidates
-            prepared["structured_target"] = candidates[0]
-            prepared["canonical_company_name"] = candidates[0]
+            prepared["structured_target"] = company_name
+            prepared["canonical_company_name"] = company_name
             if target_type == "company":
-                prepared["company_name"] = candidates[0]
-                project.target_name = candidates[0]
+                prepared["company_name"] = company_name
+                project.target_name = company_name
             else:
                 prepared["associated_company"] = candidates[0]
                 prepared["person_affiliation_context"] = {
@@ -2608,7 +2650,7 @@ class ResearchWorkflow:
                 "business_entity_agent",
                 "企业主体锚定完成",
                 "；".join(candidates[:5]),
-                canonical_company_name=candidates[0],
+                canonical_company_name=company_name,
                 person_target=target if target_type == "person" else "",
                 candidate_count=len(candidates),
                 status="done",
@@ -2865,7 +2907,7 @@ class ResearchWorkflow:
             "target_name": target,
             "client_name": intake.get("client_name", ""),
             "deadline": intake.get("deadline", ""),
-            "research_type": intake.get("research_type", "鍟嗕笟灏借皟"),
+            "research_type": intake.get("research_type", "商业尽调"),
             "region": intake.get("region", ""),
             "official_identifier": intake.get("official_identifier", ""),
             "industry": industry,
@@ -2940,14 +2982,18 @@ class ResearchWorkflow:
         query_cache=None,
         industry_collection=None,
     ) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+        from company_flow_state import CompanyFlowLimit
+
         if not query_items:
             return []
-        concurrency = min(_env_int("WEB_SEARCH_QUERY_CONCURRENCY", 3, 1, 8), len(query_items))
+        run_engine=getattr(query_cache,'web_engine',None)
+        concurrency = 1 if run_engine is not None else min(_env_int("WEB_SEARCH_QUERY_CONCURRENCY", 3, 1, 8), len(query_items))
+        halt_reason=''
         _emit(
             emit,
             "web_search",
             "online_search_agent",
-            "并行调用 WebSearch 工具",
+            "调用网页检索引擎",
             f"queries={len(query_items)}, concurrency={concurrency}, providers={','.join(configured_providers) or 'no_provider'}",
             query_count=len(query_items),
             concurrency=concurrency,
@@ -2956,6 +3002,9 @@ class ResearchWorkflow:
         )
 
         def search_one(index: int, query_item: dict[str, Any]) -> tuple[int, dict[str, Any], list[dict[str, Any]], str]:
+            nonlocal halt_reason
+            if halt_reason:
+                raise CompanyFlowLimit(halt_reason)
             if pause_requested and pause_requested():
                 raise WorkflowPaused("任务已暂停")
             query = query_item["query"]
@@ -2981,12 +3030,22 @@ class ResearchWorkflow:
                         category=query_item.get('exa_category'),
                         preferred_providers=list(query_item.get('preferred_providers') or []),
                         candidate_limit=max(1,max_results_per_query)*max(1,len(web_search_provider.engines)))
-                    execute=lambda:web_search_provider.search(query,**parameters)
+                    all_engines=bool(query_item.get('company_all_web_engines'))
+                    search=web_search_provider.multi_engine_search if all_engines else web_search_provider.search
+                    engine_input={'query':query,**{k:parameters[k] for k in ('limit','include_domains','category')}}
+                    extra=({'engine_runner':lambda provider,call:run_engine(engine_input,provider,call)}
+                           if run_engine is not None else {})
+                    execute=lambda:search(query,**parameters,**extra)
                     if query_cache is not None:
                         from search_results import SearchResults
-                        value,reused=query_cache.query({'query':query,'parameters':parameters,
+                        request={'query':query,'parameters':parameters,
                             'engines':[name for name,_ in web_search_provider.engines],
-                            'configured_providers':sorted(configured_providers)},execute)
+                            'configured_providers':sorted(configured_providers)}
+                        provider=os.getenv('WEB_SEARCH_PROVIDER','').strip().lower()
+                        if not all_engines and provider in {'tavily','serper','exa','serpapi','brave','bocha'}:
+                            request['single_provider']=provider
+                        query_item['company_web_request']=request
+                        value,reused=query_cache.query(request,execute)
                         results=SearchResults(value['rows'],audit=value['audit'])
                         query_item['company_query_reused']=reused
                     else:results=execute()
@@ -2997,6 +3056,10 @@ class ResearchWorkflow:
                     query_item['industry_search_outcome'] = search_outcome(query_item['search_result_audit'],len(results))
                 query_item["person_search_status"] = "returned" if results else "empty_or_unavailable"
                 return index, query_item, results, ""
+            except CompanyFlowLimit as exc:
+                if run_engine is not None:
+                    halt_reason=str(exc)
+                raise
             except WorkflowPaused:
                 raise
             except Exception as exc:
@@ -3811,12 +3874,12 @@ class ResearchWorkflow:
         result["authority_coverage_passed"] = not gaps
         result["information_gaps"] = list(dict.fromkeys(list(result.get("information_gaps") or []) + gaps))
         return result
-    def enrich_ocr_sources(self, db: Session, project: ResearchProject, emit: TraceEmitter | None = None) -> int:
+    def enrich_ocr_sources(self, db: Session, project: ResearchProject, emit: TraceEmitter | None = None, *, decoder_only=False) -> int:
         if str(project.target_type or '').lower() != 'company':
             _emit(emit, "ocr", "ocr_extraction_agent", "当前链路未启用OCR", "", status="skipped")
             return 0
         from company_ocr import VERSION, LEGACY_AUDIT_REFRESH_VERSION, _integer, legacy_audit_original_needed
-        if os.getenv('COMPANY_PDF_OCR_ENABLED', 'true').lower() in {'false', '0', 'off'}:
+        if not decoder_only and os.getenv('COMPANY_PDF_OCR_ENABLED', 'true').lower() in {'false', '0', 'off'}:
             _emit(emit, 'ocr', 'ocr_extraction_agent', '公司按页OCR已关闭', '原待识别页保留', status='skipped')
             return 0
         maximum = _integer('COMPANY_PDF_OCR_MAX_SOURCES', 4, 1, 20)
@@ -3829,7 +3892,14 @@ class ResearchWorkflow:
             # refetch them or silently promote partial OCR to a complete run.
             previous_ocr=extraction.get('ocr') or {}
             retry_pending=os.getenv('COMPANY_PDF_OCR_RETRY_PENDING', 'false').lower() in {'true','1','on'}
-            if (previous_ocr.get('version') == VERSION and previous_ocr.get('status') not in {'busy','unavailable','disabled'} and not retry_pending):
+            decoder_retry = ('native_decoder_recovered_pages' not in extraction
+                and not (meta.get('ocr_retry') or {}).get('native_decoder_attempted')
+                and any(page.get('native_text_issue') in {'broken_character_map','mixed_script_character_map'}
+                        for page in meta.get('document_pages') or []))
+            if decoder_only and not decoder_retry:
+                continue
+            if (previous_ocr.get('version') == VERSION and previous_ocr.get('status') not in {'busy','unavailable','disabled'}
+                    and not (retry_pending or decoder_retry)):
                 continue
             pending = extraction.get('needs_ocr_pages') or []
             legacy_audit = legacy_audit_original_needed(source, getattr(project, 'target_name', ''))
@@ -3837,7 +3907,7 @@ class ResearchWorkflow:
             if legacy_audit and prior_refresh.get('version') == LEGACY_AUDIT_REFRESH_VERSION and not retry_pending:
                 continue
             pdf = str(source.url or '').split('?', 1)[0].lower().endswith('.pdf') or 'pdf' in str(meta.get('fetched_content_type') or '')
-            if not pdf or not (pending or legacy_audit):
+            if not pdf or not (pending or legacy_audit or decoder_retry):
                 continue
             if attempted >= maximum:
                 _emit(emit, 'ocr', 'ocr_extraction_agent', '扫描页待后续处理', '本轮来源预算已用完，原缺口保留', url=source.url, status='warning')
@@ -3851,7 +3921,9 @@ class ResearchWorkflow:
                 from report_agents.company_diligence import issuer_heading
                 subject_bound = bool(fetched.get('content')) and issuer_heading(
                     fetched.get('document_pages') or [], project.target_name)
-            if fetched.get('document_extraction') and fetched.get('document_pages') and subject_bound:
+            new_extraction = fetched.get('document_extraction') or {}
+            decoder_improved = bool(new_extraction.get('native_decoder_recovered_pages'))
+            if new_extraction and fetched.get('document_pages') and subject_bound and (not decoder_only or decoder_improved):
                 if legacy_audit:
                     snapshot = json.dumps({'content': source.content, 'source_metadata': meta,
                                            'object_key': getattr(source, 'object_key', None)}, ensure_ascii=False)
@@ -3886,6 +3958,8 @@ class ResearchWorkflow:
                 # Fetch failure must not erase original text/coverage or be
                 # represented as an empty search result.
                 meta['ocr_retry'] = {'status': fetched.get('status') or 'failed', 'error': fetched.get('error') or ''}
+                if decoder_retry:
+                    meta['ocr_retry']['native_decoder_attempted'] = True
                 if legacy_audit:
                     meta['legacy_audit_original_refresh'] = {
                         'version': LEGACY_AUDIT_REFRESH_VERSION, 'status': 'failed',
@@ -4449,6 +4523,29 @@ class ResearchWorkflow:
         if len(expected_key) < 2:
             return False, "no_structured_anchor"
         clean = self._clean_source_text(content)
+        official = self._requested_company_credit_code(intake)
+        if official:
+            labelled = re.findall(
+                r'(?:统一社会信用代码|社会信用代码|unifiedSocialCreditCode|creditCode)\s*[|：:]\s*([0-9A-Z]{18})(?![0-9A-Z])',
+                clean, re.I,
+            )
+            if labelled and {code.upper() for code in labelled} != {official}:
+                return False, "official_credit_code_mismatch"
+            requested_name = re.sub(r'\s+', '', intake.get('target_name') or '').lower()
+            returned_name = re.search(
+                r'(?:企业名称|公司名称|法定全称|company_name|companyName)\s*[|：:]\s*([^\n|；;]{2,100})',
+                content, re.I,
+            )
+            if returned_name and requested_name:
+                name = re.sub(r'\s+', '', returned_name[1]).strip('|，,。；;').lower()
+                full_name = bool(re.search(r'(?:股份有限公司|有限责任公司|有限公司)$', requested_name))
+                if (full_name and name != requested_name) or requested_name not in name:
+                    return False, "enterprise_name_field_mismatch"
+                if labelled:
+                    return True, "credit_code_match"
+                # Some detail tools accept a credit code but echo only the legal name.
+                if full_name and expected_key == official.lower():
+                    return True, "enterprise_name_field_match"
         if re.fullmatch(r"[0-9A-Z]{18}", expected, re.I):
             returned_codes = {value.upper() for value in re.findall(r"\b[0-9A-Z]{18}\b", clean, flags=re.I)}
             if expected.upper() in returned_codes:
@@ -4565,10 +4662,20 @@ class ResearchWorkflow:
         company_raw=((intake or {}).get('target_type') or getattr(project,'target_type',''))=='company'
         if self._is_empty_structured_text(clean) and not company_raw:
             return False
-        entity_ok, entity_reason = self._structured_entity_matches_request(content, metadata, intake)
+        raw_payload = metadata.get("company_platform_raw_response")
+        identity_content = (
+            self._extract_mcp_text(raw_payload, preserve_company_risk=True)
+            if module == "raw_receipt" and self._requested_company_credit_code(intake) and isinstance(raw_payload, dict)
+            else content
+        )
+        entity_ok, entity_reason = self._structured_entity_matches_request(identity_content, metadata, intake)
+        identity_conflict = bool(self._requested_company_credit_code(intake)) and entity_reason in {
+            "official_credit_code_mismatch", "enterprise_name_field_mismatch",
+        }
         related_entity_context = False
         if not entity_ok:
-            related_entity_context = self._structured_entity_is_related_context(content, metadata, intake)
+            if not identity_conflict:
+                related_entity_context = self._structured_entity_is_related_context(identity_content, metadata, intake)
             if not related_entity_context and not company_raw:
                 _emit(
                     emit,
@@ -4583,7 +4690,7 @@ class ResearchWorkflow:
                 emit,
                 "structured_data",
                 "structured_data_agent",
-                "专业平台返回关联主体，已按关联背景入库",
+                "专业平台主体校验未通过，已保留原始记录",
                 f"query={metadata.get('query') or metadata.get('target')}, reason={entity_reason}",
                 status="warning",
             )
@@ -4614,14 +4721,21 @@ class ResearchWorkflow:
                 json.dumps(raw_response, ensure_ascii=False), "application/json; charset=utf-8")
         if (intake or {}).get("target_type") == "person":
             metadata["person_intake_fingerprint"] = self._intake_evidence_fingerprint(intake)
+        validation, evidence_scope = "verified", "target_direct"
+        if identity_conflict:
+            validation, evidence_scope = "rejected", "unresolved_subject"
+        elif related_entity_context:
+            validation, evidence_scope = "related_entity_context", "related_entity_context"
+        elif not entity_ok:
+            validation, evidence_scope = "unverified_platform_subject", "unresolved_subject"
         source_metadata = {
             "provider": provider,
             "module": module,
             "retention_policy": "transient_platform_body",
             "content_kind": "structured_data",
-            "entity_validation": "related_entity_context" if related_entity_context else "unverified_platform_subject" if not entity_ok else "verified",
+            "entity_validation": validation,
             "entity_validation_reason": entity_reason,
-            "evidence_scope": "related_entity_context" if related_entity_context else "unresolved_subject" if not entity_ok else "target_direct",
+            "evidence_scope": evidence_scope,
             **metadata,
         }
         from company_chapters import uses_chapter_contract
@@ -4667,6 +4781,16 @@ class ResearchWorkflow:
         db.commit()
         return True
 
+    @staticmethod
+    def _requested_company_credit_code(intake: dict[str, Any] | None) -> str:
+        intake = intake or {}
+        target = str(intake.get("target_name") or "").strip()
+        structured_target = str(intake.get("structured_target") or "").strip()
+        if intake.get("target_type") != "company" or (structured_target and structured_target != target):
+            return ""
+        code = str(intake.get("official_identifier") or "").strip().upper()
+        return code if re.fullmatch(r"[0-9ABCDEFGHJKLMNPQRTUWXY]{18}", code) else ""
+
     def collect_structured_sources(self, db: Session, project: ResearchProject, intake: dict[str, Any], emit: TraceEmitter | None = None) -> int:
         if (intake.get("target_type") or project.target_type) != "company" and not intake.get("structured_target"):
             return 0
@@ -4675,6 +4799,12 @@ class ResearchWorkflow:
             return 0
         added = 0
         company = self._standardize_target_type(project, intake, target) == "company"
+        official = self._requested_company_credit_code(intake)
+        if company and official and intake.get('_company_chapter_pass') and not intake.get('structured_target_candidates'):
+            # The company chapter path skips the legacy intake preparer.
+            # Carry the submitted code into each supported lookup without
+            # widening the chapter's chosen tools.
+            intake = {**intake, "structured_target_candidates": [official, target]}
         if company and not intake.get('_company_chapter_pass'):
             project.company_professional_platform_attempts = []
             project.company_judicial_query_attempts = []
@@ -5095,6 +5225,13 @@ class ResearchWorkflow:
             text = self._extract_mcp_text(payload)
             if self._save_structured_source(db, project, "tyc", "公司背景", f"天眼查-search_companies-{target}", text, {"tool": "search_companies", "target": target, "query": candidate}, emit=emit, intake=intake):
                 added += 1
+            if intake.get('_company_chapter_pass') and self._requested_company_credit_code(intake):
+                matched, _ = self._structured_entity_matches_request(text, {"query": candidate}, intake)
+                if matched:
+                    # Keep the confirmed legal name as the detail anchor. A
+                    # search result can contain several unrelated numeric IDs.
+                    break
+                continue
             anchor = self._extract_tyc_company_anchor(text, candidate)
             if anchor.get("company_id") or anchor.get("company_name") != candidate:
                 break
@@ -5406,6 +5543,43 @@ class ResearchWorkflow:
                 search_batches = self._search_query_items_parallel(
                     query_items, max_results_per_query, configured_providers, emit, pause_requested,
                     **({'query_cache':intake['_company_query_cache']} if intake.get('_company_query_cache') is not None else {}))
+            if company_collection is not None:
+                web_receipts=company_collection.record_web_queries(search_batches)
+                if '_company_web_query_receipts' in intake:
+                    intake['_company_web_query_receipts'].extend(web_receipts)
+            resolved_batches, followed_originals = [], {}
+            followup_receipts = intake.get('_company_original_followup_receipts')
+            if followup_receipts is not None:
+                from company_original_followup import document_fetch_url, follow_originals
+
+                def search_document(item):
+                    return self._search_query_items_parallel([item], 7, configured_providers, emit,
+                        pause_requested, query_cache=intake.get('_company_query_cache'))[0]
+
+                def fetch_document(url, domains):
+                    if pause_requested and pause_requested():
+                        raise WorkflowPaused("任务已暂停")
+                    return self._fetch_web_url_with_timeout(url, False, emit, document_profile='company',
+                        document_domains=domains)
+
+                authority_domains = {domain for requirement in plan.get('company_requirements', [])
+                                     for domain in requirement.get('authority_domains', [])}
+                resolved_batches, followed_originals = follow_originals(search_batches, list(project.sources or []),
+                    project.target_name, company_issuer_hosts | authority_domains, search_document, fetch_document,
+                    followup_receipts)
+                for query_item, items in resolved_batches:
+                    for item in items:
+                        _emit(emit, "web_search", "online_search_agent", "已沿线索找到原件", item['title'],
+                              status='done', url=item['url'], query=query_item['query'], module=query_item['module'])
+            candidate_selector=intake.get('_company_candidate_selector')
+            if callable(candidate_selector):
+                if company_collection:
+                    for query_item,items in search_batches:
+                        for item in items:
+                            key=company_collection.candidate(item,query_item['query'],query_item.get('module','general'))
+                            company_collection.rows[key]['outcome']='deferred_unread_candidate'
+                search_batches=candidate_selector(search_batches)
+            search_batches = resolved_batches + search_batches
             if person_search:
                 person_search.record(search_batches)
             if targeted_query_items is not None:
@@ -5433,6 +5607,7 @@ class ResearchWorkflow:
                         industry_collection.stop('collection_time_exhausted')
                         break
                     flow = None
+                    original_pdf = None
                     if person_mode:
                         flow = {'candidate_id': len(person_candidates) + 1, 'query': query,
                                 'round': round_index, 'url': item.get('url', ''),
@@ -5479,7 +5654,12 @@ class ResearchWorkflow:
                                     status="skipped",
                                 )
                                 continue
-                        if url and canonical_source_url(url) in seen_urls:
+                        url_key = canonical_source_url(url)
+                        if url and followed_originals and url_key not in followed_originals:
+                            resolved_key = canonical_source_url(document_fetch_url(url))
+                            if resolved_key in followed_originals:
+                                url_key = resolved_key
+                        if url and url_key in seen_urls:
                             if flow is not None:
                                 flow.update(disposition='duplicate_url')
                             _emit(
@@ -5655,7 +5835,9 @@ class ResearchWorkflow:
                         if project.target_type=='company':
                             from company_publishers import statistics_release_candidate
                             should_refetch=should_refetch or statistics_release_candidate(url)
+                        followed_original = followed_originals.get(canonical_source_url(url))
                         if retained_provider_original:should_refetch=False
+                        if followed_original:should_refetch=True
                         if industry_collection is not None and should_refetch:
                             should_refetch = industry_collection.allow_fetch(canonical_source_url(url))
                         if person_mode and should_refetch:
@@ -5683,7 +5865,9 @@ class ResearchWorkflow:
                                 status="running",
                             )
                             fetch_options = {'document_profile': project.target_type} if project.target_type in {'company', 'person'} else {}
-                            fetched = self._fetch_web_url_with_timeout(url, allow_browser=allow_browser, emit=emit, **fetch_options, **({'industry_collection': industry_collection} if industry_collection is not None else {}))
+                            fetched = followed_original or self._fetch_web_url_with_timeout(
+                                url, allow_browser=allow_browser, emit=emit, **fetch_options,
+                                **({'industry_collection': industry_collection} if industry_collection is not None else {}))
                             _emit(
                                 emit,
                                 "web_search",
@@ -5703,6 +5887,8 @@ class ResearchWorkflow:
                             if fetched.get("fetch_attempt") == "browser":
                                 browser_fetch_used += 1
                             fetched_text = fetched.get("content") or ""
+                            if project.target_type == 'company':
+                                original_pdf = fetched.get('original_pdf_bytes')
                             if flow is not None:
                                 flow.update(fetch_disposition=fetched.get('status', 'empty'), fetched_chars=len(fetched_text))
                             if person_mode and fetched.get("status") == "done" and fetched_text:
@@ -5724,6 +5910,13 @@ class ResearchWorkflow:
                             for document_key in ('document_pages', 'document_extraction'):
                                 if fetched.get(document_key) is not None:
                                     item_metadata[document_key] = fetched[document_key]
+                            for capture_key in ('requested_url','final_url','redirect_chain','pdf_signature_verified',
+                                                'html_tables','image_links'):
+                                if capture_key in fetched:item_metadata[capture_key]=fetched[capture_key]
+                            if project.target_type=='company' and fetched.get('raw_html'):
+                                html_key=f'projects/{project.id}/raw_html/'+hashlib.sha256(fetched['raw_html'].encode()).hexdigest()+'.html'
+                                research_store.put_text(html_key,fetched['raw_html'],'text/html; charset=utf-8')
+                                item_metadata['raw_html_object_key']=html_key
                             if len(fetched_clean) > len(cleaned_probe) or (project.target_type in {'company', 'person'} and fetched.get('status') == 'done' and fetched_clean):
                                 content = fetched_text
                                 raw_content = fetched_text
@@ -5775,7 +5968,8 @@ class ResearchWorkflow:
                         content_kind = "full_text"
                         if not cleaned_probe:
                             content_kind = "empty_content"
-                        elif self._is_pdf_url(url) and item_metadata.get("fetch_status") == "done":
+                        elif (followed_original or self._is_pdf_url(url)) and item_metadata.get("fetch_status") == "done" and (
+                                industry_collection is not None or item_metadata.get('pdf_signature_verified') or item_metadata.get('document_extraction')):
                             content_kind = "pdf_text_extracted"
                         elif len(cleaned_probe) < min_online_chars:
                             content_kind = "low_content"
@@ -5924,6 +6118,11 @@ class ResearchWorkflow:
                             f"projects/{project.id}/raw_web/{_now_key()}_{added}.txt",
                             stored_text,
                         )
+                        if isinstance(original_pdf, bytes) and original_pdf.startswith(b'%PDF-'):
+                            digest = hashlib.sha256(original_pdf).hexdigest()
+                            metadata['original_object_key'] = research_store.put_bytes(
+                                f'projects/{project.id}/raw_web/{digest}.pdf', original_pdf, 'application/pdf')
+                            metadata['original_sha256'] = digest
                         source = ResearchSource(
                             project_id=project.id,
                             source_type=quality["source_type"],
@@ -6086,7 +6285,9 @@ class ResearchWorkflow:
         _emit(emit, "web_search", "online_search_agent", "在线来源采集结束", "", status="done")
         return added
 
-    def _fetch_web_url_with_timeout(self, url: str, allow_browser: bool, emit: TraceEmitter | None = None, *, document_profile: str = '', industry_collection=None) -> dict[str, Any]:
+    def _fetch_web_url_with_timeout(self, url: str, allow_browser: bool, emit: TraceEmitter | None = None, *,
+                                    document_profile: str = '', document_domains: tuple[str, ...] = (),
+                                    industry_collection=None) -> dict[str, Any]:
         timeout_seconds = _env_int("WEB_FETCH_TOTAL_TIMEOUT_SECONDS", 45, 5, 180)
         if document_profile == 'person':
             timeout_seconds = _env_int('PERSON_PDF_FETCH_TOTAL_TIMEOUT_SECONDS',
@@ -6112,6 +6313,7 @@ class ResearchWorkflow:
         def worker() -> None:
             try:
                 options = {'document_profile': document_profile} if document_profile else {}
+                if document_domains:options['document_domains'] = document_domains
                 if industry_collection is not None:
                     with industry_collection.request_scope(url):
                         fetched = web_search_provider.fetch_url(url, allow_browser=False, **options)
@@ -7995,13 +8197,283 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         eligible_company_sources: int,
         emit: TraceEmitter | None = None,
     ) -> str:
-        """Build chapter 13 from E-IDs actually present in company chapters 1-12."""
+        """Build chapter 13 from E-IDs actually present in the report."""
+        from report_agents.company_commitments import show_commitment_comparatives
+        from report_agents.company_growth_review import align_growth_disclosures, align_historical_staffing
+        from report_agents.company_interim_governance import (
+            project_adopted_director_rules, project_audit_charter_vote, project_budget_governance_scope,
+            project_associated_governance_scope, project_board_decision_scope, project_chapter7_management_summary,
+            project_employee_governance_scope,
+            project_control_risk_sources, project_management_esg_scope,
+            project_dividend_charter_vote, project_interim_governance, project_related_vote_threshold,
+        )
+        from report_agents.company_employee_plan import project_employee_plan
+        from report_agents.company_historical_risks import (
+            project_historical_risk_evidence, project_personnel_penalty_scope, scope_personnel_gap,
+        )
         from report_agents.company_delivery import source_excerpt
+        from report_agents.company_delivery_contract import split_sections
         from report_agents.company_governance import cited_evidence_ids
+        from report_agents.company_closing_read import INFORMATION_ID, citation_aliases, referenced_sources
+        from report_agents.company_governance_resolution import reconcile_governance_votes
+        from report_agents.company_listing_application import add_application_evidence
+        from report_agents.company_reputation import project_annual_rankings, project_assessment_market_scope
+        from report_agents.company_reputation_ai import project_esg_software_engineering, project_issuer_ai_disclosures
+        from report_agents.company_reputation_employees import project_composite_reputation_sources, project_employee_context
+        from report_agents.company_reputation_incentives import project_employee_incentives
+        from report_agents.company_distribution_history import project_annual_distribution_history, project_distribution_approval
+        from report_agents.company_management_role_changes import (
+            project_annual_roster_and_awards, project_annual_roster_changes, project_board_election_timeline, project_executive_bio_table,
+            project_historical_board_snapshot, project_interim_board_scope, project_media_tenure_conflict,
+            project_interim_roster_changes)
+        from report_agents.company_board_credit import project_board_credit
+        from report_agents.company_governance_resolution import (
+            project_historical_committee_reference, project_historical_director_proposal,
+            project_related_investee_scopes, project_related_trade_execution, project_shareholder_governance_disclosures,
+        )
+        from report_agents.company_judicial import (
+            project_case_catalog_outcomes, project_case_catalog_scope, project_charter_case_scope,
+            project_labor_judgment_terms, project_hk_governance_case_scope,
+            project_judicial_chapter_summary, project_labor_dismissal_scope, project_major_litigation_periods,
+            project_oral_warning_notice, project_other_regulatory_disclosures, project_prospectus_contingencies,
+            project_rent_appeal_full_text, project_rent_receivable_observation,
+        )
+        from report_agents.company_reputation import project_interim_customer_scope, project_overseas_service_scope
+        from report_agents.company_audit_disclosures import project_issuer_impairment
+        from report_agents.company_financial_review import project_overseas_business_assets
+        from report_agents.company_closing_evidence import project_people_followup_phase
+        from report_agents.company_people import (
+            add_prior_recruitment, cite_workforce_education, project_board_talent_rules, project_employee_dialogue_locator,
+            project_sales_role_scope,
+            project_historical_employee_dialogue, project_quarter_strategy_scope,
+            project_employee_relief_scope, project_research_team_comparatives, qualify_employee_feedback,
+        )
+        from report_agents.company_pledge_disclosure import (
+            project_governance_pledge_notice, qualify_historical_pledge_dates,
+        )
+        from report_agents.company_quarterly_people import (
+            cite_first_quarter_workforce_action, consolidate_job_turnover_limit,
+            project_historical_headcount, project_quarterly_workforce, remove_redundant_training_workforce,
+            refer_to_verified_interim_fees, refer_to_workforce_limits)
+        from report_agents.company_historical_training import (
+            consolidate_disclosed_training, merge_historical_training_plan, project_reported_training_approach,
+            retain_disclosed_training_method,
+        )
+        intake=getattr(project,'company_research_intake',{}) or {}
+        cutoff=intake.get('as_of_date')
+        company_sources=getattr(project,'sources',[]) or []
+        from report_agents.company_presentation import align_native_board_caption_mentions, source_captions
+        board_captions={url:caption for url,caption in source_captions(project).items()
+                        if caption.get('basis')=='native_board_notice_cover'}
+        if board_captions:
+            project.company_source_captions={**(getattr(project,'company_source_captions',{}) or {}),**board_captions}
+            report=align_native_board_caption_mentions(report,company_sources,board_captions)
+        existing_sections=split_sections(report)
+        aliases = citation_aliases(project)
+        application_sections=add_application_evidence(existing_sections,project.target_name,company_sources,cutoff)
+        application_sections=project_historical_risk_evidence(application_sections,project.target_name,company_sources,cutoff)
+        people_for_followup=application_sections.get(8,'')
+        for number,section in existing_sections.items():
+            aligned=application_sections[number]
+            if number == 8:
+                aligned=add_prior_recruitment(aligned,project.target_name,company_sources,cutoff)
+                feedback_ids=cited_evidence_ids(aligned)
+                aligned=qualify_employee_feedback(aligned,project.target_name,company_sources,set(feedback_ids),cutoff)
+                aligned=project_employee_relief_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_historical_employee_dialogue(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_quarter_strategy_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_employee_dialogue_locator(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_board_talent_rules(aligned,project.target_name,company_sources,cutoff)
+                aligned, previous = project_quarterly_workforce(aligned, project.target_name, company_sources, cutoff)
+                aligned, historical = merge_historical_training_plan(aligned, project.target_name, company_sources, cutoff)
+                aligned, training_before = consolidate_disclosed_training(aligned, project.target_name, company_sources, cutoff)
+                aligned=retain_disclosed_training_method(aligned,project.target_name,company_sources)
+                aligned=project_reported_training_approach(aligned,project.target_name,company_sources,cutoff)
+                aligned=cite_workforce_education(aligned,project.target_name,company_sources,set(cited_evidence_ids(aligned)),cutoff)
+                aligned=project_sales_role_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=cite_first_quarter_workforce_action(aligned,project.target_name,company_sources,cutoff)
+                aligned=remove_redundant_training_workforce(aligned,project.target_name,company_sources,cutoff)
+                aligned=refer_to_workforce_limits(aligned,project.target_name,company_sources,set(cited_evidence_ids(aligned)),cutoff)
+                aligned=refer_to_verified_interim_fees(aligned,project.target_name,company_sources,set(cited_evidence_ids(aligned)))
+                aligned=consolidate_job_turnover_limit(aligned,project.target_name,company_sources,
+                    set(cited_evidence_ids(aligned)),cutoff)
+                aligned=project_historical_headcount(aligned,project.target_name,company_sources,
+                    set(cited_evidence_ids(aligned)),cutoff)
+                from report_agents.company_people import (
+                    project_staff_pipeline_scope, qualify_succession_target, remove_duplicate_leadership_recap,
+                )
+                aligned=project_staff_pipeline_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned, leadership_recaps=remove_duplicate_leadership_recap(
+                    aligned,project.target_name,company_sources,set(cited_evidence_ids(aligned)))
+                aligned=qualify_succession_target(
+                    aligned,project.target_name,company_sources,cutoff,indexed_ids=set(cited_evidence_ids(aligned)))
+                from report_agents.company_historical_training import consolidate_esg_training_recaps
+                aligned=consolidate_esg_training_recaps(aligned,project.target_name,company_sources,cutoff)
+                for changes, attribute in ((previous,'company_quarterly_reader_excerpts'),
+                                           ([*historical,*training_before,*leadership_recaps],'company_training_reader_excerpts')):
+                    if changes:
+                        saved = getattr(project,attribute,[])
+                        setattr(project,attribute,list(dict.fromkeys([*saved,*changes])))
+            if number == 3:
+                from report_agents.company_history import project_parent_annual_history
+                aligned=project_parent_annual_history(aligned,project.target_name,company_sources,cutoff)
+                from report_agents.company_history import (project_capital_distribution_timing, project_early_registration_history,
+                                                           project_dated_contingencies, project_growth_cost_comparison,
+                                                           project_history_charter_disputes, project_history_consolidation_scope,
+                                                           project_history_rename_timing,
+                                                           project_history_registration_ledger, project_history_subsidy)
+                aligned=project_early_registration_history(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_capital_distribution_timing(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_growth_cost_comparison(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_history_subsidy(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_dated_contingencies(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_history_charter_disputes(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_history_rename_timing(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_history_registration_ledger(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_history_consolidation_scope(aligned,project.target_name,company_sources,cutoff)
+                from report_agents.company_growth_review import project_historical_business_disclosures, project_operating_history_originals
+                aligned=project_historical_business_disclosures(aligned,project.target_name,company_sources,cutoff)
+                from report_agents.company_financial_review import project_historical_bond_completion
+                aligned=project_historical_bond_completion(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_operating_history_originals(aligned,project.target_name,company_sources,cutoff)
+                from report_agents.company_history_timeline import refresh_timeline_image
+                aligned=show_commitment_comparatives(aligned,project.target_name,company_sources,
+                    set(cited_evidence_ids(aligned)),cutoff)
+                aligned=qualify_historical_pledge_dates(aligned,project.target_name,company_sources,cutoff)
+                aligned=align_growth_disclosures(aligned,project.target_name,company_sources,cutoff)
+                timeline_review=getattr(project,'company_editorial_package',{}) or {}
+                timeline_records=getattr(project,'company_information_usage_package',{}) or {}
+                if timeline_review.get('findings') and timeline_records.get('records'):
+                    aligned=refresh_timeline_image(getattr(project,'id',None),aligned,timeline_review['findings'],
+                        timeline_records['records'],target=project.target_name,sources=company_sources,cutoff=cutoff or '')
+            if number in (2,10):
+                aligned=reconcile_governance_votes(section,project.target_name,company_sources,cutoff)
+                aligned=project_related_trade_execution(aligned,number,project.target_name,company_sources,cutoff)
+                if number==2:
+                    aligned, prior_capital, prior_pledge=project_shareholder_governance_disclosures(
+                        aligned,project.target_name,company_sources,cutoff,aliases,intake.get('official_identifier'))
+                    for changes, attribute in ((prior_capital,'company_primary_capital_reader_excerpts'),
+                                               (prior_pledge,'company_pledge_reader_excerpts')):
+                        if changes:
+                            saved=getattr(project,attribute,[])
+                            setattr(project,attribute,list(dict.fromkeys([*saved,*changes])))
+            if number == 4:
+                aligned=project_interim_governance(aligned,project.target_name,company_sources,cutoff,
+                                                   people_section=existing_sections.get(8,''))
+                aligned=project_audit_charter_vote(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_related_vote_threshold(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_budget_governance_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=align_historical_staffing(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_historical_committee_reference(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_historical_board_snapshot(aligned,project.target_name,company_sources,cutoff)
+            if number in (4,5):
+                aligned=project_annual_distribution_history(aligned,number,project.target_name,company_sources,cutoff)
+                aligned=project_dividend_charter_vote(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_research_team_comparatives(aligned,project.target_name,company_sources,cutoff)
+            if number == 6:
+                from report_agents.company_business import project_operating_disclosures
+                aligned=project_operating_disclosures(aligned,project.target_name,company_sources,cutoff)
+            if number == 7:
+                aligned=project_adopted_director_rules(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_governance_pledge_notice(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_management_esg_scope(aligned,project.target_name,company_sources,cutoff,
+                                                     people_section=existing_sections.get(8,''))
+                aligned=project_control_risk_sources(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_media_tenure_conflict(aligned,project.target_name,company_sources)
+                aligned=project_historical_director_proposal(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_annual_roster_changes(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_annual_roster_and_awards(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_interim_roster_changes(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_board_credit(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_interim_board_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_board_election_timeline(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_employee_governance_scope(aligned,project.target_name,company_sources,cutoff,
+                                                           people_section=existing_sections.get(8,''))
+                aligned=project_related_investee_scopes(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_associated_governance_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_chapter7_management_summary(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_board_decision_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_executive_bio_table(aligned,project.target_name,company_sources,cutoff)
+            if number == 9:
+                aligned=project_major_litigation_periods(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_case_catalog_scope(aligned,project.target_name,company_sources)
+                aligned=project_case_catalog_outcomes(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_labor_judgment_terms(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_rent_receivable_observation(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_rent_appeal_full_text(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_other_regulatory_disclosures(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_prospectus_contingencies(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_oral_warning_notice(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_hk_governance_case_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_labor_dismissal_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_judicial_chapter_summary(aligned)
+                aligned=project_charter_case_scope(aligned,project.target_name,company_sources,cutoff)
+            if number == 10:
+                from report_agents.company_governance_resolution import project_information_disclosure_vote
+                from report_agents.company_financial_review import (
+                    project_approval_and_giving_scope, project_audit_assurance_scopes, project_cash_management_scope,
+                    project_construction_funding_scope,
+                    project_financing_period_leverage,
+                    project_fund_balance_movement, project_historical_credit_scope, project_listing_board_terms_scope,
+                    project_related_deposit_evidence_scope,
+                    project_independent_director_fund_oversight,
+                    project_issuer_finance_history, project_issuer_fund_closure, project_issuer_fund_recap,
+                    project_issuer_strategy_actions, project_parent_loan_guarantees,
+                    reconcile_parent_cash_flow_with_fund_table,
+                )
+                aligned=project_distribution_approval(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_strategy_actions(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_independent_director_fund_oversight(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_information_disclosure_vote(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_fund_closure(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_cash_management_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_fund_recap(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_construction_funding_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_approval_and_giving_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_fund_balance_movement(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_related_deposit_evidence_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_listing_board_terms_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_historical_credit_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_finance_history(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_audit_assurance_scopes(aligned,project.target_name,company_sources,
+                    set(cited_evidence_ids(section)) | set(cited_evidence_ids(aligned)),cutoff)
+                aligned=reconcile_parent_cash_flow_with_fund_table(
+                    aligned,company_sources,project.target_name,set(cited_evidence_ids(aligned)))
+                aligned=project_financing_period_leverage(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_impairment(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_overseas_business_assets(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_parent_loan_guarantees(aligned,company_sources,project.target_name,cutoff)
+            if number == 5:
+                aligned=project_annual_rankings(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_overseas_service_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_interim_customer_scope(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_issuer_ai_disclosures(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_esg_software_engineering(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_employee_context(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_composite_reputation_sources(aligned,project.target_name,company_sources,cutoff)
+                aligned=project_employee_incentives(aligned,project.target_name,company_sources,cutoff,
+                                                    governance=existing_sections.get(4,''))
+            if number == 12:
+                from report_agents.company_assessment import project_assessment_scores
+                aligned=project_assessment_scores(aligned,getattr(project,'company_assessment_package',{}) or {})
+                aligned,_=project_assessment_market_scope(aligned,project.target_name,company_sources,cutoff)
+            if number == 14:
+                aligned=project_people_followup_phase(aligned,people_for_followup)
+            if number in (3,4,8):
+                aligned=project_employee_plan(aligned,number,project.target_name,company_sources,cutoff)
+            if number == 8:
+                people_for_followup=aligned
+            if number in (3,7):
+                aligned=project_personnel_penalty_scope(aligned,number,project.target_name,company_sources,cutoff)
+                if number==7:
+                    aligned=scope_personnel_gap(aligned,aligned)
+            if aligned!=section:
+                report=report.replace(section,aligned,1)
         outline = CompanyReportAgent().outline
         summary_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for record in getattr(project, "company_summary_package", {}).get("facts", []):
-            summary_by_id[str(record.get("evidence_id") or "").upper()].append(record)
+            if record.get('source_kind') != 'reviewed_judgment':
+                summary_by_id[str(record.get("evidence_id") or "").upper()].append(record)
         governance_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for record in getattr(project, "company_governance_package", {}).get("facts", []):
             for evidence_id in record.get("evidence_ids", []):
@@ -8102,63 +8574,44 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 if original or record:
                     facts_by_id[evidence_id] = {**(record or {}), **(original or {})}
 
+        internal_by_chapter = {}
+        internal_locations = {}
         chapters_by_id: dict[str, set[int]] = {}
-        cited_ids: set[str] = set()
         chapter_matches = list(REPORT_CHAPTER_HEADING_RE.finditer(report or ""))
         for position, match in enumerate(chapter_matches):
             chapter = int(match.group(1))
-            if chapter < 1 or chapter > 12:
+            if chapter < 1 or chapter > 14 or chapter == 13:
                 continue
             end = chapter_matches[position + 1].start() if position + 1 < len(chapter_matches) else len(report)
-            section = report[match.end():end]
-            for evidence_id in set(cited_evidence_ids(section)):
+            section = report[match.start():end]
+            for line, value in enumerate(section.splitlines(), start=1):
+                for iid in {item.upper() for item in INFORMATION_ID.findall(value)}:
+                    internal_by_chapter.setdefault(chapter, set()).add(iid)
+                    internal_locations.setdefault(iid, []).append({'chapter':chapter,'line':line})
+            for evidence_id in referenced_sources(section, aliases):
                 canonical = evidence_id.upper()
-                cited_ids.add(canonical)
-                item = facts_by_id.get(canonical) or facts_by_id.get(evidence_id)
-                if not item:
-                    continue
-                scope = str(item.get("evidence_scope") or classify_company_fact_scope(item, str(project.target_name or "")))
-                if (scope == "target_direct" or (scope == "industry_context" and chapter == 5)
-                        or (chapter == 2 and canonical in governance_by_id)
-                        or (chapter == 3 and canonical in history_by_id)
-                        or (chapter == 4 and canonical in operations_by_id)
-                        or (chapter == 5 and canonical in reputation_by_id)
-                        or (chapter == 6 and canonical in business_by_id)
-                        or (chapter == 7 and canonical in management_by_id)
-                        or (chapter == 8 and canonical in people_by_id)
-                        or (chapter == 9 and canonical in judicial_by_id)
-                        or (chapter == 10 and canonical in diligence_by_id)
-                        or (chapter == 11 and canonical in risk_register_by_id)
-                        or (chapter == 12 and canonical in assessment_by_id)
-                        or (chapter == 12 and any(canonical in r.get('evidence_ids',[]) for r in getattr(project,'company_assessment_context_references',[])))):
-                    chapters_by_id.setdefault(canonical, set()).add(chapter)
-                elif canonical not in chapters_by_id:
-                    # Keep the citation visible in chapter 13 even when it is
-                    # later judged out of scope.  The row makes the boundary
-                    # auditable instead of causing a generic "missing E-ID"
-                    # quality failure.
-                    chapters_by_id.setdefault(canonical, set()).add(chapter)
+                if canonical in archive_by_id:
+                    facts_by_id.setdefault(canonical, archive_by_id[canonical])
+                # This column records actual citation locations. Claim admission
+                # and the availability of the original are checked separately.
+                chapters_by_id.setdefault(canonical, set()).add(chapter)
 
         selected_urls = {
-            canonical_source_url(facts_by_id[evidence_id].get("source_url"))
+            canonical_source_url(facts_by_id[evidence_id]["source_url"])
             for evidence_id in chapters_by_id
-            if evidence_id in facts_by_id
+            if facts_by_id.get(evidence_id, {}).get("source_url")
         }
         compact_index=bool(getattr(project,'company_corpus_digest_package',{}).get('groups'))
+        show_excerpts = not compact_index and not bool(
+            (getattr(project, 'company_qualitative_assessment_package', {}) or {}).get('findings'))
         ledger_rows = [
             "## 13. 信息来源（自动生成审计索引）",
             "",
-            "> 本章仅列正文第1—12章实际引用的证据。相同来源可以支持多个章节，但各章引用的事实重点应分别表述；完整事实卡保留在项目证据台账。",
+            "> 本章列出正文和后续研究点实际引用的证据。完整事实卡保留在项目证据台账。",
             "",
-            "| 证据编号 | 支持章节 | 来源标题 | 台账定位 |" if compact_index else "| 证据编号 | 支持章节 | 来源与关键摘要 | 台账定位 |",
+            "| 证据编号 | 支持章节 | 来源标题 | 台账定位 |" if not show_excerpts else "| 证据编号 | 支持章节 | 来源与关键摘要 | 台账定位 |",
             "| --- | --- | --- | --- |",
         ]
-        for evidence_id in sorted(cited_ids - set(chapters_by_id)):
-            # Some legacy or risk-derived citations can reach the narrative
-            # before the fact card is available in the cleaned-facts payload.
-            # They must still be listed so chapter 13 reflects every body
-            # citation.  The locator is explicit that the row needs follow-up.
-            chapters_by_id[evidence_id] = {0}
         for evidence_id, chapters in sorted(chapters_by_id.items(), key=lambda value: (min(value[1]), value[0])):
             item = facts_by_id.get(evidence_id, {})
             if any(evidence_id in mapping for mapping in (summary_by_id, governance_by_id, history_by_id, operations_by_id, reputation_by_id, business_by_id, management_by_id, people_by_id, judicial_by_id, diligence_by_id, risk_register_by_id, assessment_by_id)):
@@ -8178,8 +8631,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 # Deduplicated claims can cite several originals. Their
                 # E-IDs must keep their own URL/title, not all be redirected
                 # to the first merged record's document and physical pages.
-                item = {**item, "source_url": item.get("source_url") or admitted[0]["source_url"],
-                        "source_title": item.get("source_title") or admitted[0]["source_title"],
+                item = {**item, "source_url": item.get("source_url") or admitted[0].get("source_url"),
+                        "source_title": item.get("source_title") or admitted[0].get("source_title"),
                         "fact": label + "；".join(dict.fromkeys(str(
                                 r.get("value") if r.get("field") else r.get("fact") or r.get("entity") or r.get("value") or "")
                             for r in admitted[:3]))}
@@ -8193,7 +8646,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             )
             if compact_index:
                 supports='、'.join(str(chapter) for chapter in sorted(chapters))
-                source_title=source_excerpt(source_title,24)
+                if caption.get('basis')!='native_board_notice_cover':
+                    source_title=source_excerpt(source_title,24)
             if url.startswith(("http://", "https://")):
                 locator = f"原始链接 → {url}"
             elif url:
@@ -8201,32 +8655,36 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 locator = f"结构化记录 → {provider} / {source_title}"
             else:
                 locator = "待回溯事实卡 / 不作为新增事实依据"
-            source_display=source_title if compact_index else f'{source_title}：{fact}'
+            source_display=f'{source_title}：{fact}' if show_excerpts else source_title
             ledger_rows.append(f"| {evidence_id} | {supports} | {source_display} | {locator} |")
         if not chapters_by_id:
             ledger_rows.append("| — | 暂无 | 正文尚未形成有效证据编号引用 | 待补充 |")
         ledger_rows.extend([
             "",
-            f"> 已纳入章节证据包的唯一来源：{len(selected_urls)} / 清洗事实库可追溯来源：{total_traceable_sources}。"
-            f"目标主体初筛匹配来源：{eligible_company_sources}。初筛匹配不等于每份材料均已形成有效论据。",
+            f"> 本章索引列示{len(chapters_by_id)}个证据编号，涉及{len(selected_urls)}个规范化来源定位。",
+            f"> 清洗事实库可追溯来源{total_traceable_sources}个，目标主体初筛匹配来源{eligible_company_sources}个。",
         ])
-        from report_agents.company_source_review import source_coverage
+        internal_rows = {iid: sorted(n for n, ids in internal_by_chapter.items() if iid in ids)
+                         for iid in sorted(set().union(*internal_by_chapter.values()))}
+        pending_aliases = sorted(iid for iid in internal_rows if not aliases.get(iid))
+        project.company_citation_alias_diagnostic = {'internal_references':internal_rows,
+                                                    'unresolved_internal_references':pending_aliases,
+                                                    'unresolved_locations':{iid:internal_locations[iid]
+                                                                            for iid in pending_aliases}}
+        if internal_rows:
+            ledger_rows += ['', '### 章内证据编号对照', '',
+                            '| 章内编号 | 引用章节 | 对应原件编号 |', '| --- | --- | --- |']
+            for iid, numbers in internal_rows.items():
+                chapters = '、'.join(f'第 {n} 章' for n in numbers)
+                evidence = '、'.join(aliases.get(iid, ()))
+                if not evidence:
+                    positions = '、'.join(f"第 {p['chapter']} 章第 {p['line']} 行" for p in internal_locations[iid])
+                    evidence = '待回溯原件（' + positions + '）'
+                ledger_rows.append(f'| {iid} | {chapters} | {evidence} |')
+        from report_agents.company_source_review import render_source_coverage, source_coverage
         coverage=source_coverage(project,{'facts':facts},report)
         project.company_source_coverage_package=coverage
-        summary=coverage['summary']
-        ledger_rows += ['', '### 全部来源处理覆盖', '',
-            f"来源记录{summary['source_records']}条，规范化URL{summary['normalized_urls']}个；"
-            f"正文实际引用{len(selected_urls)}个唯一来源。所有来源逐条保留抓取、原文、事实卡、证据包、复核及引用去向，"
-            '详见同项目“逐来源处理台账”JSON附件。未引用不等于不可用，待复核材料不冒充已确认无关。', '',
-            '| 处理结果 | 来源记录数 |', '| --- | --- |']
-        state_labels={'body_cited':'正文已引用','discovery_only_or_failed_original':'仅检索线索或原文未取得',
-            'exact_original_duplicate':'归档正文完全重复','entity_rejected_or_ambiguous':'主体不符或有歧义',
-            'reviewed_literal_claims':'已有逐字核对论据，正文引用待核',
-            'reviewed_no_accepted_claim':'已复核，尚无可新增论据',
-            'reviewed_appendix_only':'已复核，佐证或上下文条目保留于附录',
-            'target_matched_unconsumed_pending_review':'主体匹配但正文未使用，仍待复核',
-            'context_or_unbound_pending_review':'背景或主体尚未绑定，仍待复核'}
-        ledger_rows += [f'| {state_labels.get(state,state)} | {count} |' for state,count in sorted(summary['outcomes'].items())]
+        ledger_rows += render_source_coverage(coverage['summary'])
         ledger = "\n".join(ledger_rows)
         chapter_agent=(getattr(project,'_company_chapter_agents',{}) or {}).get(13)
         if chapter_agent:
@@ -8293,12 +8751,35 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 sourced_sections += 1
         urls = set(re.findall(r"(?:https?|structured)://[^\s)\]|>]+", report or ""))
         audit_match = re.search(r"已纳入(?:本报告)?章节证据包的唯一来源：(\d+) / 清洗事实库可追溯来源：(\d+)", report or "")
+        audit_counts = tuple(map(int, audit_match.groups())) if audit_match else None
+        eligible_sources = 0
+        index_errors = []
+        report_without_markers = report
+        if target_type == 'company':
+            from report_agents.company_delivery_contract import (
+                COMPANY_INDEX_SCOPE, COMPANY_INDEX_SUMMARY, COMPANY_REPORT_MARKER, company_index_counts, split_sections,
+            )
+            index = split_sections(report).get(13, '')
+            summaries = COMPANY_INDEX_SUMMARY.findall(index)
+            scopes = COMPANY_INDEX_SCOPE.findall(index)
+            if summaries or scopes or '本章索引列示' in index:
+                audit_counts = None
+                if len(summaries) == 1 and len(scopes) == 1:
+                    ids, locations, duplicates = company_index_counts(index, getattr(project,'sources',[]) or [])
+                    total_sources, eligible_sources = map(int, scopes[0])
+                    audit_counts = (locations, total_sources)
+                    if duplicates or (ids, locations) != tuple(map(int, summaries[0])):
+                        index_errors.append('第13章来源索引统计与实际条目不一致，需重新生成索引')
+            else:
+                eligible_match = re.search(r"目标主体(?:匹配可用|初筛匹配)来源：(\d+)", report or "")
+                eligible_sources = int(eligible_match.group(1)) if eligible_match else 0
+            report_without_markers = COMPANY_REPORT_MARKER.sub('', report)
         # Company delivery reports intentionally use compact evidence IDs in
         # Word rather than printing hundreds of long URLs.  Their deterministic
         # audit count is the traceability measure in that presentation mode.
         traceable_url_count = len(urls)
-        if target_type in {"company", "person"} and audit_match:
-            traceable_url_count = int(audit_match.group(1))
+        if target_type in {"company", "person"} and audit_counts is not None:
+            traceable_url_count = audit_counts[0]
         if target_type == "person" and audit_match:
             source_chapter_match = re.search(r"(?ms)^##\s*14[.、．]\s*信息来源[^\n]*\n(?P<body>.*?)(?=^##\s*15[.、．]|\Z)", report or "")
             source_chapter_body = source_chapter_match.group("body") if source_chapter_match else report or ""
@@ -8436,10 +8917,11 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                     errors.append(f"第{chapter}章存在实质性内容但没有证据编号")
             # Legal meaning is judged by the independent document reviewer.
             # A quoted or bounded phrase is not rejected by a lexical gate.
-        if not audit_match:
+        errors.extend(index_errors)
+        if audit_counts is None:
             errors.append("缺少自动生成的审计引用索引")
         else:
-            referenced_sources, total_fact_sources = (int(value) for value in audit_match.groups())
+            referenced_sources, total_fact_sources = audit_counts
             coverage_env = f"{env_prefix}_REPORT_MIN_EVIDENCE_SOURCE_COVERAGE"
             required_coverage = float(os.getenv(coverage_env, "0.15") or 0.15)
             required_coverage = min(max(required_coverage, 0.05), 1.0)
@@ -8456,8 +8938,6 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             else:
                 package_capacity = total_fact_sources
             if target_type == "company":
-                eligible_match = re.search(r"目标主体(?:匹配可用|初筛匹配)来源：(\d+)", report or "")
-                eligible_sources = int(eligible_match.group(1)) if eligible_match else 0
                 # Company report length follows available evidence. Require a
                 # modest share of the admissible pool, without imposing a fixed
                 # chapter count that penalizes small companies.
@@ -8484,7 +8964,7 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             errors.append(f"证据保底章节过多：{fallback_chapters}/{expected_chapters}（最多{max_fallback_chapters}），需重新生成或人工分析")
         if repeated_bodies:
             errors.append(f"发现重复章节正文：{repeated_bodies}处")
-        if "...[truncated]" in report or "<!--" in report:
+        if "...[truncated]" in report or "<!--" in report_without_markers:
             errors.append("正文含截断标记或HTML注释")
         noise_hits = [marker for marker in ("上一页 下一页", "error calling tool", "cb=") if marker in (report or "").lower()]
         if noise_hits:
@@ -8557,18 +9037,26 @@ Do not infer controllable impact or low risk from absence of penalties. A single
 
     def _prepare_company_delivery(self, project, report, emit=None):
         """Review the transformed reader text, repair it, then freeze its hash."""
+        from company_flow_state import CompanyFlowLimit
         from report_agents.company_editorial import (
             document_review,build_editorial_package,digest_groups,apply_narrative_uses,render_conflicts)
-        from report_agents.company_delivery_contract import split_sections,assess_delivery,report_hash,fill_evidence_gaps,followup_chapter,stamp_research_date
+        from report_agents.company_delivery_contract import (
+            split_sections, assess_delivery, report_hash, fill_evidence_gaps, followup_chapter,
+            stamp_research_date, refresh_company_index_counts,
+        )
         from report_agents.company_corpus_writer import render_compact_chapters
         from report_agents.company_report_agent import CompanyReportAgent
         from company_chapters import outline as chapter_outline, uses_chapter_contract
         from report_agents.company_governance import refs
         from report_agents.company_checkpoint import checkpoint_editorial_batch
+        from report_agents.company_closing_evidence import risk_review_inputs
         project.company_delivery_contract_required=True
         outline=chapter_outline(legacy=not uses_chapter_contract(getattr(project,'company_research_intake',{}) or {}))
         chapter_agents=getattr(project,'_company_chapter_agents',None)
         journal=getattr(project,'_company_flow_journal',None)
+        if getattr(journal,'protect_model_calls',False):
+            from report_agents.company_delivery_review import review_delivery_delta
+            document_review=review_delivery_delta
         raw_invoke=lambda role,prompt,trace=None:self._invoke_company_report_editor(
             role,prompt,emit=emit,**({'usage_sink':journal.usage} if journal is not None else {}))
         from report_agents.company_transport import bounded_company_invoke
@@ -8587,39 +9075,123 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                   '附件中的发布者陈述或平台记录不等于独立核实的公司结论。')
             heading,_,rest=sections.get(13,'## 13. '+outline[12][0]).partition('\n')
             if note not in rest:sections[13]=heading+'\n\n'+note+'\n\n'+rest
-        sections[14]=followup_chapter(project,outline)
+        if journal is not None:journal.model_chapter=14
+        if 14 not in sections or journal is None:
+            sections[14]=followup_chapter(project,outline,invoke)
         if chapter_agents:
             sections[14]=chapter_agents[14].execute(lambda:sections[14],phase='followup')
         report='\n\n'.join(sections[n] for n in sorted(sections))
         reviews=[]
         def save_document_receipt(receipt):
-            if journal is not None:
+            if journal is not None and not receipt.get('reused'):
                 with journal.lock:
                     journal.data.setdefault('document_review_receipts',{})[receipt['input_sha256']]=receipt
                     journal.save()
+        def reader_report(report):
+            if getattr(project,'company_flow_version',None):
+                from report_agents.company_chapter_placements import appendix_html
+                from report_agents.company_reader_format import excerpt_appendix,reading_projection,unbound_archive_excerpts
+                project.company_chapter_appendix_html=appendix_html(usage,editorial)
+
+                def save_reader_svg(svg):
+                    fingerprint=hashlib.sha256(svg.encode('utf-8')).hexdigest()[:20]
+                    key=f'projects/{project.id}/visual_evidence/section_{fingerprint}.svg'
+                    research_store.put_bytes(key,svg.encode('utf-8'),'image/svg+xml')
+                    return key
+
+                readable,excerpts=reading_projection(report,target=project.target_name,sources=getattr(project,'sources',[]) or [],
+                    records=usage.get('records',[]),findings=editorial.get('findings',[]),save_svg=save_reader_svg,
+                    as_of=(getattr(project,'company_research_intake',{}) or {}).get('as_of_date',''))
+                for number, attribute in ((2,'company_control_reader_excerpts'), (2,'company_primary_capital_reader_excerpts'),
+                                          (2,'company_pledge_reader_excerpts'), (8,'company_quarterly_reader_excerpts'),
+                                          (8,'company_training_reader_excerpts')):
+                    native_excerpts=getattr(project,attribute,[])
+                    if native_excerpts:
+                        excerpts[number]=list(dict.fromkeys([*excerpts.get(number,[]),*native_excerpts]))
+                from report_agents.company_quarterly_people import verified_quarterly_history
+                reader_sections=split_sections(readable)
+                quarterly_history=verified_quarterly_history(
+                    reader_sections.get(8,''),editorial.get('findings',[]),project.target_name,
+                    getattr(project,'sources',[]) or [],
+                    set(re.findall(r'(?m)^\|\s*(E-[0-9A-F]{12})\s*\|',reader_sections.get(13,''))),
+                    (getattr(project,'company_research_intake',{}) or {}).get('as_of_date',''))
+                if quarterly_history:
+                    excerpts[8]=list(dict.fromkeys([*excerpts.get(8,[]),*quarterly_history]))
+                if excerpts.get(2):
+                    from report_agents.company_pledge_disclosure import cite_pledge_archive
+                    indexed=set(re.findall(r'(?m)^\|\s*(E-[0-9A-F]{12})\s*\|',reader_sections.get(13,'')))
+                    excerpts[2]=cite_pledge_archive(excerpts[2],project.target_name,
+                        getattr(project,'sources',[]) or [],
+                        (getattr(project,'company_research_intake',{}) or {}).get('as_of_date',''),indexed)
+                project.company_reader_excerpts=excerpts
+                project.company_audited_report=report
+                if excerpts:
+                    unbound=unbound_archive_excerpts(excerpts,readable,getattr(project,'sources',[]) or [])
+                    project.company_chapter_appendix_html=excerpt_appendix(
+                        excerpts,project.company_chapter_appendix_html,unbound=unbound)
+                report=readable
+                history=split_sections(report).get(3,'')
+                if history and '<!-- company-chapter-gaps:start -->' in history:
+                    verified=fill_evidence_gaps({3:history},editorial,outline,project=project)[3]
+                    report=report.replace(history,verified.rstrip(),1)
+            from report_agents.company_people import cite_annual_workforce_table, cite_workforce_education
+            people=split_sections(report).get(8)
+            if people:
+                sources=getattr(project,'sources',[]) or []
+                sourced=cite_annual_workforce_table(people,project.target_name,sources)
+                index=split_sections(report).get(13,'')
+                indexed=set(re.findall(r'(?m)^\|\s*(E-[0-9A-F]{12})\s*\|',index))
+                cutoff=(getattr(project,'company_research_intake',{}) or {}).get('as_of_date','')
+                sourced=cite_workforce_education(sourced,project.target_name,sources,indexed,cutoff)
+                report=report.replace(people,sourced,1)
+            return refresh_company_index_counts(report,getattr(project,'sources',[]) or [])
+
         if editorial.get('findings'):
             max_review_passes=_env_int('COMPANY_DOCUMENT_REVIEW_MAX_PASSES',4,2,8)
             for attempt in range(max_review_passes):
-                review=document_review(project,split_sections(report),editorial,invoke,
-                    previous=reviews[-1] if reviews else {'receipts':list(journal.data.get('document_review_receipts',{}).values())} if journal is not None else None,
-                    receipt_callback=save_document_receipt)
+                reviewed_report=reader_report(report)
+                try:
+                    review=document_review(project,split_sections(reviewed_report),editorial,invoke,
+                        previous=reviews[-1] if reviews else {'receipts':list(journal.data.get('document_review_receipts',{}).values())} if journal is not None else None,
+                        receipt_callback=save_document_receipt)
+                except CompanyFlowLimit as exc:
+                    if journal is None:
+                        raise
+                    reviews.append({'status':'paused','stop_reason':str(exc),
+                                    'issues':[{'message':'全文复核暂停，待完成核验后再正式交付。'}]})
+                    break
                 reviews.append(review)
                 if review['status']=='passed':break
                 if attempt==max_review_passes-1:break
                 before_repair_hash=report_hash(report)
-                feedback=[{**i,'chapter':int(i['chapter'])} for i in review['issues'] if str(i.get('chapter')).isdigit()]
-                if not feedback:continue
-                _emit(emit,'report','company_editorial','按最终审稿意见自动修复正文',
-                      f'issues={len(feedback)}',status='running')
+                feedback=[{**i,'chapter':int(i['chapter'])} for i in review['issues']
+                          if str(i.get('chapter')).isdigit() and not i.get('unresolved_locator')]
+                if not feedback:
+                    break
                 # Gap-table and summary feedback must not trigger unnecessary
                 # rewrites of separately accepted facts in the same chapter.
-                fact_feedback=[i for i in feedback if not i.get('unresolved_locator') and any(
+                fact_feedback=[i for i in feedback if any(
                     f['chapter']==i['chapter'] and (f['finding_id'] in i.get('finding_ids',[]) or
                     (not i.get('finding_ids') and i.get('quote') and i['quote'] in f['text'])) for f in editorial.get('findings',[]))]
-                updated=(build_editorial_package(editorial_usage,outline,str(project.target_name),invoke,
-                    previous=editorial,feedback=fact_feedback,emit=_emit,trace_emit=emit,
-                    receipt_callback=lambda batch:checkpoint_editorial_batch(project,batch,_emit,emit),
-                    chapter_agents=chapter_agents,originals=getattr(project,'sources',[]) or []) if fact_feedback else editorial)
+                gap_only=not fact_feedback and all(i['chapter'] not in (1,12,14) for i in feedback)
+                _emit(emit,'report','company_editorial','按最终审稿意见自动修复正文',
+                      f'issues={len(feedback)}',status='running')
+                affected={i['chapter'] for i in fact_feedback}
+                checkpoint_batch=lambda batch:checkpoint_editorial_batch(project,batch,_emit,emit)
+                semantic_chapters={b['chapter'] for b in editorial.get('batches',[])
+                                   if b.get('review_mode')=='company-core-semantic-v1'}
+                if affected & semantic_chapters:
+                    from report_agents.company_delivery_repairs import repair_delivery_feedback
+                    updated,affected=repair_delivery_feedback(editorial_usage,editorial,fact_feedback,
+                        str(project.target_name),invoke,outline=outline,chapter_agents=chapter_agents,
+                        receipt_callback=checkpoint_batch)
+                    if not affected and all(i['chapter'] in semantic_chapters for i in feedback):
+                        break
+                else:
+                    updated=(build_editorial_package(editorial_usage,outline,str(project.target_name),invoke,
+                        previous=editorial,feedback=fact_feedback,emit=_emit,trace_emit=emit,
+                        receipt_callback=checkpoint_batch,chapter_agents=chapter_agents,
+                        originals=getattr(project,'sources',[]) or []) if fact_feedback else editorial)
                 if updated['diagnostic']['pending_information_ids']:
                     # An unrelated pending batch must not discard a successful
                     # located repair. Re-render only independently accepted
@@ -8628,23 +9200,51 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                         'pending_information_ids':updated['diagnostic']['pending_information_ids'],
                         'issues':feedback})
                 sections=split_sections(report)
+                risk_inputs=risk_review_inputs(project) if sections.get(11) else None
                 project.company_editorial_package=updated
                 for f in editorial.get('findings',[]):
-                    if f['chapter']==12:
+                    if f['chapter']==12 and 12 in affected:
                         sections[12]=sections.get(12,'').replace(f['text']+refs(f),'')
                 for chapter in sections:
                     sections[chapter]=sections[chapter].split('### 同口径原值差异及处理',1)[0].rstrip()
                 digest=getattr(project,'company_corpus_digest_package',{}) or {}
                 digest['groups']=digest_groups(updated)
-                sections=render_compact_chapters(project,digest,outline,sections)
-                for group in digest['groups']:
-                    if group['chapter']==12:sections[12]+='\n\n'+group['summary']
+                risk_section=sections.get(11)
+                rendered=render_compact_chapters(project,{'groups':[g for g in digest['groups'] if g['chapter'] in affected]},
+                    outline,{n:sections[n] for n in affected if n in sections}) if affected else {}
+                sections.update({n:text for n,text in rendered.items() if n in affected})
+                if getattr(project,'company_closing_read_package',None) is not None and updated.get('findings')!=editorial.get('findings'):
+                    from report_agents.company_closing_read import prepare_closing_read
+                    prepare_closing_read(project, sections, invoke)
+                if risk_section and (getattr(project,'company_risk_register_package',{}) or {}).get('diagnostic'):
+                    if risk_review_inputs(project)!=risk_inputs:
+                        risk_facts=(getattr(project,'company_source_review_package',{}) or {}).get('facts',[])
+                        if journal is not None:journal.model_chapter=11
+                        risk_section,_=CompanyReportAgent().render_evidence_chapter(project,11,
+                            json.dumps({'facts':risk_facts},ensure_ascii=False),invoke,_emit,emit)
+                    sections[11]=risk_section
+                if 12 in affected:
+                    for group in digest['groups']:
+                        if group['chapter']==12:sections[12]+='\n\n'+group['summary']
                 sections=render_conflicts(updated,sections)
-                sections=fill_evidence_gaps(sections,updated,outline,usage=usage)
-                if any(i['chapter']==1 for i in feedback) or updated.get('findings')!=editorial.get('findings'):
+                sections=fill_evidence_gaps(sections,updated,outline,usage=usage,project=project)
+                shared_feedback = [i for i in feedback if i['chapter'] in (1, 12)]
+                findings_changed = updated.get('findings') != editorial.get('findings')
+                if getattr(project,'company_qualitative_assessment_package',None) and (shared_feedback or findings_changed):
+                    if journal is not None:journal.model_chapter=12
+                    project.company_assessment_editorial_feedback=shared_feedback
+                    from report_agents.company_research_completeness import qualitative_assessment
+                    assessment_writer=CompanyReportAgent();assessment_writer.outline=outline
+                    assessment_base=assessment_writer._write_assessment(project,
+                        project.company_assessment_package,_emit,emit)
+                    sections[12]=qualitative_assessment(project,assessment_base,invoke,outline)
+                if shared_feedback or findings_changed:
+                    if journal is not None:journal.model_chapter=1
                     project.company_summary_editorial_feedback=[i for i in feedback if i['chapter']==1]
                     sections[1]=CompanyReportAgent()._write_summary(project,'{}',sections,invoke,_emit,emit)
-                sections[14]=followup_chapter(project,outline)
+                if journal is not None:journal.model_chapter=14
+                if findings_changed or any(i['chapter']==14 for i in feedback):
+                    sections[14]=followup_chapter(project,outline,invoke)
                 if chapter_agents:
                     sections[14]=chapter_agents[14].execute(lambda:sections[14],phase='followup_repair')
                 sections=stamp_research_date(project,sections)
@@ -8652,12 +9252,14 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 report=self._append_report_evidence_index(project,report,'{}',emit=emit)
                 editorial=updated
                 apply_narrative_uses(usage,editorial)
-                if attempt and report_hash(report)==before_repair_hash:break
+                if (gap_only or attempt) and report_hash(report)==before_repair_hash:break
         project.company_editorial_package=editorial
-        if getattr(project,'company_flow_version',None):
-            from report_agents.company_chapter_placements import appendix_html
-            project.company_chapter_appendix_html=appendix_html(usage,editorial)
-        project.company_document_review=({**reviews[-1],'report_sha256':report_hash(report),'attempts':reviews}
+        if not reviews:
+            reviewed_report=reader_report(report)
+        report=reviewed_report
+        audited_report_sha256=report_hash(report)
+        project.company_document_review=({**reviews[-1],'report_sha256':report_hash(report),
+            'audited_report_sha256':audited_report_sha256,'attempts':reviews}
             if reviews else {'status':'failed','issues':[{'message':'没有完成正文语义精编，无法进行全文验收'}],
                              'report_sha256':report_hash(report)})
         if chapter_agents:
@@ -8854,6 +9456,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         report: str,
         cleaned_json: str,
         emit: TraceEmitter | None = None,
+        *,
+        relationship_invoke=None,
     ) -> str:
         assets: list[str] = []
         target_type = str(project.target_type or "").lower()
@@ -8867,6 +9471,83 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             report = re.sub(r'(?m)^> 注：本图根据已取得的结构化证据生成[^\n]*\n?', '', report)
             return report
         if target_type == "company":
+            from company_control_pdf import issuer_control_chart
+            from report_agents.company_research_completeness import (
+                ISSUER_RELATIONSHIP_TITLES, complete_explicit_concert_edges, graph_block, issuer_appointment_edges,
+                issuer_concert_edges, reconcile_native_control_prose, relationship_evidence,
+                render_relationship_graphs,replayed_native_control_lines)
+            control=issuer_control_chart(project,research_store,self._stable_evidence_id)
+            project.company_control_chart=control
+            package=getattr(project,'company_relationship_package',None) or {'edges':[],'batches':[],'errors':[]}
+            previous_control=package.get('issuer_control_chart')
+            chapter_two=re.compile(r'(?ms)^##[ \t]*2[.、．][^\n]*\n.*?(?=^##[ \t]*\d+[.、．]|\Z)')
+            prior_excerpts=package.get('issuer_control_reader_excerpts',[])
+            if previous_control and previous_control!=control:
+                def restore_old_control_rows(chapter):
+                    restored=replayed_native_control_lines(chapter[0],prior_excerpts,previous_control,
+                        {previous_control.get('source_id')})
+                    old_lines={visible:original for original,visible in restored.items()}
+                    return '\n'.join(old_lines.get(line,line) for line in chapter[0].split('\n'))
+                report=chapter_two.sub(restore_old_control_rows,report,count=1)
+                package['edges']=[e for e in package['edges'] if e not in previous_control.get('edges',[])
+                                  and e.get('origin') not in ISSUER_RELATIONSHIP_TITLES]
+                package.pop('issuer_control_chart')
+                package.pop('assets',None)
+                previous_block=graph_block(report)
+                if previous_block:
+                    report=report.replace(previous_block,'',1)
+            # A retained annual-report chart covers its own chain. Preserve
+            # the existing route for other relationships found in the sources.
+            supplemental_control_review=control['status']!='passed' or bool(control.get('image_key'))
+            if (relationship_invoke is not None and supplemental_control_review
+                    and not package.get('edges') and not package.get('batches')):
+                package=relationship_evidence(project,relationship_invoke)
+                project.company_relationship_package=package
+            if control['status']=='passed':
+                concert=issuer_concert_edges(project,control,self._stable_evidence_id)
+                appointments=issuer_appointment_edges(project,control)
+                traced=control['edges']+concert+appointments
+                existing={tuple(edge[k] for k in ('source','target','relation')) for edge in traced}
+                retained=[e for e in package['edges']
+                          if e.get('origin') not in ISSUER_RELATIONSHIP_TITLES
+                          and tuple(e[k] for k in ('source','target','relation')) not in existing]
+                package.update(issuer_control_chart=control,edges=traced+retained)
+                project.company_relationship_package=package
+            if relationship_invoke is not None and supplemental_control_review:
+                complete_explicit_concert_edges(project,project.company_relationship_package,relationship_invoke)
+            if control['status']=='original_image':
+                package=getattr(project,'company_relationship_package',None) or package
+                package['issuer_control_chart']=control
+                project.company_relationship_package=package
+            semantic_block=render_relationship_graphs(project,research_store)
+            if semantic_block:
+                previous=graph_block(report)
+                if previous:report=report.replace(previous,'',1)
+                marker=re.search(r'(?m)^### 股东/实控人/关联方关系网图[^\S\n]*$',report)
+                if marker:
+                    next_heading=re.search(r'(?m)^#{2,3} ',report[marker.end():])
+                    end=marker.end()+next_heading.start() if next_heading else len(report)
+                    section=re.sub(r'(?ms)^```mermaid[^\n]*\n.*?^```[^\S\n]*(?:\n|\Z)',
+                                   '',report[marker.end():end])
+                    report=report[:marker.end()]+'\n\n'+semantic_block+'\n\n'+section.lstrip('\n')+report[end:]
+                else:
+                    boundary=re.search(r'(?m)^##\s*3[.、．]\s+',report)
+                    at=boundary.start() if boundary else len(report)
+                    report=report[:at].rstrip()+'\n\n'+semantic_block+'\n\n'+report[at:]
+            def correct_control_chapter(chapter):
+                original=chapter[0]
+                corrected=reconcile_native_control_prose(original,control)
+                project.company_control_reader_excerpts=list(replayed_native_control_lines(
+                    corrected,[*prior_excerpts,*original.splitlines()],control,{control.get('source_id')}))
+                if project.company_control_reader_excerpts:
+                    package['issuer_control_reader_excerpts']=project.company_control_reader_excerpts
+                else:
+                    package.pop('issuer_control_reader_excerpts',None)
+                return corrected
+            report=chapter_two.sub(correct_control_chapter,report,count=1)
+            if semantic_block:
+                return self._append_platform_visual_evidence(project,report,emit,
+                    graph_key=project.company_relationship_package['assets'][0]['object_key'])
             # Company reports have two distinct questions: who owns the
             # company, and who can actually influence or control it.  Keeping
             # the diagrams separate matches the delivery style of the approved
@@ -8894,6 +9575,9 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 for kind, key in [('equity', equity_key), ('relationship', control_key), ('beneficial', beneficial_key)]:
                     if governance_graph_nodes(package, kind) and not key:
                         raise ValueError(f"第二章{kind}关系图生成失败：已有合格关系证据，不能按资料不足跳过")
+            if control['status'] not in {'not_located','passed'}:
+                control_key=""
+                _emit(emit,'report','desktop_report_agent','年报控制图待核',control['status'],status='warning')
             report = self._insert_company_governance_graphs(report, equity_key, control_key, beneficial_key)
             graph_key = equity_key or control_key or beneficial_key
         else:
@@ -9204,6 +9888,12 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             tool = str(meta.get("tool") or "")
             provider = str(meta.get("provider") or "")
             content = source.content or source.summary or ""
+            if not person_target and (
+                provider == "qcc_risk"
+                or re.search(r"司法|诉讼|裁判|judgment|litigation", module + " " + tool, re.I)
+            ):
+                # A case may list representatives of several different parties.
+                continue
             affiliation = meta.get("person_affiliation") if isinstance(meta.get("person_affiliation"), dict) else {}
             if person_target and affiliation:
                 company_name = str(
@@ -9404,11 +10094,19 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
         ]
         for candidate in candidates:
-            if candidate and Path(candidate).is_file():
-                return str(Path(candidate))
+            if not candidate:
+                continue
+            executable = Path(candidate).absolute()
+            if not executable.is_file():
+                continue
+            # On Windows the console launcher waits for Writer and exposes
+            # its output to the parent service's timeout and error handling.
+            if executable.name.lower() == "soffice.exe" and executable.with_suffix(".com").is_file():
+                return str(executable.with_suffix(".com"))
+            return str(executable)
         return ""
 
-    def _render_docx_quality(self, docx_payload: bytes) -> tuple[dict[str, Any], bytes]:
+    def _render_docx_quality(self, docx_payload: bytes, company_report: bool = False) -> tuple[dict[str, Any], bytes]:
         """Render DOCX through LibreOffice without requiring it on the service PATH.
 
         Rendering is an additive QA signal: generation still succeeds if a local
@@ -9420,20 +10118,23 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         soffice = self._find_soffice()
         if not soffice:
             return {"docx_render_status": "unavailable", "docx_render_error": "LibreOffice soffice not found"}, b""
-        timeout = _env_int("DOCX_RENDER_QA_TIMEOUT_SECONDS", 120, 20, 600)
+        # A full report can exceed two minutes while LibreOffice lays out
+        # its chart images and evidence appendix under concurrent work.
+        timeout = _env_int("DOCX_RENDER_QA_TIMEOUT_SECONDS", 240 if company_report else 120, 20, 600)
         try:
             # Service accounts and sandboxed Windows processes can be denied access
             # to the user TEMP folder. Keep the LibreOffice profile under the
             # application work directory unless an operator overrides it.
-            render_root = Path(os.getenv("DOCX_RENDER_QA_WORKDIR", "").strip() or (Path.cwd() / "work" / "docx_render"))
+            configured_root = os.getenv("DOCX_RENDER_QA_WORKDIR", "").strip()
+            render_root = Path(configured_root or Path.cwd() / "work" / "docx_render").resolve()
             render_root.mkdir(parents=True, exist_ok=True)
-            # Windows can retain a LibreOffice profile lock briefly after a
-            # successful render. Cleanup must not discard a validated PDF.
-            with tempfile.TemporaryDirectory(prefix="rag_docx_render_", dir=str(render_root), ignore_cleanup_errors=True) as temp_dir:
+            # LibreOffice creates deeply nested profile files. Keep local
+            # path components short on Windows and isolate each conversion.
+            with tempfile.TemporaryDirectory(prefix="lo-", dir=render_root, ignore_cleanup_errors=True) as temp_dir:
                 root = Path(temp_dir)
                 input_path = root / "report.docx"
                 output_dir = root / "out"
-                profile_dir = root / "profile"
+                profile_dir = root / "u"
                 input_path.write_bytes(docx_payload)
                 output_dir.mkdir()
                 profile_dir.mkdir()
@@ -9441,7 +10142,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 env["PATH"] = str(Path(soffice).parent) + os.pathsep + env.get("PATH", "")
                 result = subprocess.run(
                     [
-                        soffice, "--headless", f"-env:UserInstallation={profile_dir.as_uri()}",
+                        soffice, f"-env:UserInstallation={profile_dir.as_uri()}",
+                        "--headless", "--nologo", "--nodefault", "--norestore",
                         "--convert-to", "pdf:writer_pdf_Export", "--outdir", str(output_dir), str(input_path),
                     ],
                     capture_output=True,
@@ -9450,12 +10152,16 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                     errors="replace",
                     timeout=timeout,
                     env=env,
+                    cwd=root,
                     check=False,
                 )
                 pdf_path = output_dir / "report.pdf"
                 if result.returncode != 0 or not pdf_path.is_file() or pdf_path.stat().st_size < 1024:
-                    detail = (result.stderr or result.stdout or "LibreOffice did not produce a PDF").strip()[:800]
-                    return {"docx_render_status": "failed", "docx_render_error": detail}, b""
+                    detail = (result.stderr or result.stdout).strip()
+                    if not detail:
+                        detail = "LibreOffice did not produce a PDF"
+                    return {"docx_render_status": "failed",
+                            "docx_render_error": f"LibreOffice exit {result.returncode}: {detail}"[:800]}, b""
                 pdf_payload = pdf_path.read_bytes()
                 if not pdf_payload.startswith(b"%PDF-"):
                     return {"docx_render_status": "failed", "docx_render_error": "rendered output is not a PDF"}, b""
@@ -9485,19 +10191,10 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         metadata: dict[str, Any] | None = None,
         created_by: str = "agent",
     ) -> ResearchArtifact:
-        if project.target_type == 'industry':
-            row = (db.query(ResearchArtifact.version)
-                .filter(ResearchArtifact.project_id == project.id, ResearchArtifact.artifact_type == artifact_type)
-                .order_by(ResearchArtifact.version.desc()).first())
-            version = (row[0]+1) if row else 1
-        else:
-            current = (
-                db.query(ResearchArtifact)
-                .filter(ResearchArtifact.project_id == project.id, ResearchArtifact.artifact_type == artifact_type)
-                .order_by(ResearchArtifact.version.desc())
-                .first()
-            )
-            version = (current.version + 1) if current else 1
+        row = (db.query(ResearchArtifact.version)
+            .filter(ResearchArtifact.project_id == project.id, ResearchArtifact.artifact_type == artifact_type)
+            .order_by(ResearchArtifact.version.desc()).first())
+        version = (row[0] + 1) if row else 1
         suffix = "html" if artifact_type=='company_evidence_annex' else "json" if artifact_type in {"research_plan", "source_quality", "cleaned_facts", "risk_assessment", "industry_claim_ledger", "industry_run", "industry_conclusion_recovery", "person_claim_ledger", "professional_platform_audit", "company_source_coverage", "company_collection_audit", "company_corpus_digest", "company_information_usage", "company_editorial", "company_presentation"} else "md"
         artifact_metadata = dict(metadata or {})
         if project.target_type == 'industry' and artifact_type in {'desktop_report', 'proposal'}:
@@ -9530,6 +10227,10 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             artifact_metadata.update(
                 company_template_version=getattr(project,'company_template_version',''),
                 company_chapter_agents=getattr(project,'company_chapter_agents_metadata',[]))
+        paused_company_review = (project.target_type == 'company' and artifact_type == 'desktop_report'
+                                 and (artifact_metadata.get('company_document_review') or {}).get('status') == 'paused')
+        if paused_company_review:
+            artifact_metadata['knowledge_sync_status'] = 'deferred'
         index_job = None
         object_key = '' if artifact_type == 'industry_run' else research_store.put_text(
             f"projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.{suffix}",
@@ -9565,55 +10266,86 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 artifact_metadata["vector_index_error"] = str(exc)
         if artifact_type in {"desktop_report", "proposal"}:
             try:
-                docx_payload = markdown_to_docx_bytes(
-                    content,
-                    title=title,
-                    review_draft=bool(artifact_metadata.get("quality_warning") or artifact_metadata.get("requires_human_review")),
-                    outline=self._select_report_outline(project) if artifact_type == "desktop_report" else None,
-                    document_kind=('industry_proposal' if artifact_type == 'proposal' else 'industry_report') if project.target_type == 'industry' else 'company_report' if project.target_type=='company' and artifact_type=='desktop_report' else 'report',
-                    **({'research_subject':str((getattr(project,'industry_scope',{}) or {}).get('industry_name') or '')} if project.target_type == 'industry' else {}),
-                )
+                company_report = project.target_type == 'company' and artifact_type == 'desktop_report'
+                if company_report:
+                    from report_agents.company_delivery_contract import (VERSION as COMPANY_DELIVERY_VERSION,
+                        assess_delivery, audit_pdf_layout, finalize_export, report_hash, validate_docx)
+                    for key in ('docx_object_key', 'pdf_object_key', 'delivery_bundle_object_key',
+                                'evidence_annex_object_key', 'default_download_format', 'delivery_bundle_status',
+                                'delivery_bundle_sha256', 'evidence_annex_status', 'evidence_annex_sha256',
+                                'chapter_annex_sha256', 'docx_layout_status', 'docx_render_required_warning',
+                                'docx_render_page_count', 'docx_render_engine', 'docx_render_error',
+                                'docx_integrity_errors', 'docx_export_error'):
+                        artifact_metadata.pop(key, None)
+                    try:
+                        self._validate_delivery_report(project,content)
+                    except Exception as exc:
+                        artifact_metadata['quality_warning']=str(exc) if isinstance(exc,RuntimeError) else 'company_delivery_validation_failed:'+type(exc).__name__
+                    contract=getattr(project,'company_delivery_contract',{}) or {}
+                    if (contract.get('report_sha256')!=report_hash(content) or contract.get('version')!=COMPANY_DELIVERY_VERSION or
+                            contract.get('reading_format')!=getattr(project,'company_reading_mode','detailed')):
+                        contract=assess_delivery(project,content)
+                    if contract.get('status')!='passed' or contract.get('errors'):
+                        artifact_metadata['requires_human_review']=True
+                export_outline=self._select_report_outline(project) if artifact_type == 'desktop_report' else None
+                document_kind=('industry_proposal' if artifact_type == 'proposal' else 'industry_report') if project.target_type == 'industry' else 'company_report' if company_report else 'report'
+                review_draft=bool(artifact_metadata.get('quality_warning') or artifact_metadata.get('requires_human_review'))
+                docx_payload=markdown_to_docx_bytes(content,title=title,review_draft=review_draft,
+                                                    outline=export_outline,document_kind=document_kind,
+                                                    **({'research_subject':str((getattr(project,'industry_scope',{}) or {}).get('industry_name') or '')} if project.target_type == 'industry' else {}))
                 if project.target_type == 'industry':
                     try:
                         from .industry_research import validate_docx_package
                     except ImportError:
                         from industry_research import validate_docx_package
                     artifact_metadata.update(validate_docx_package(docx_payload))
-                if project.target_type=='company' and artifact_type=='desktop_report':
-                    from report_agents.company_delivery_contract import validate_docx
-                    artifact_metadata.update(validate_docx(docx_payload,content,self._select_report_outline(project)))
-                docx_key = research_store.put_bytes(
-                    f"projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.docx",
-                    docx_payload,
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                )
-                artifact_metadata["docx_object_key"] = docx_key
-                artifact_metadata["default_download_format"] = "docx"
-                render_metadata, pdf_payload = self._render_docx_quality(docx_payload)
+                if company_report:
+                    artifact_metadata.update(validate_docx(docx_payload,content,export_outline))
+                artifact_metadata['default_download_format'] = 'docx'
+                if company_report:
+                    # Long company reports compete for memory if Writer starts
+                    # several independent profiles in this service process.
+                    with _COMPANY_WORD_RENDER_LOCK:
+                        render_metadata, pdf_payload = self._render_docx_quality(docx_payload, True)
+                else:
+                    render_metadata, pdf_payload = self._render_docx_quality(docx_payload)
                 artifact_metadata.update(render_metadata)
-                if project.target_type=='company' and artifact_type=='desktop_report':
-                    from report_agents.company_delivery_contract import audit_pdf_layout,finalize_export,assess_delivery,report_hash,VERSION as COMPANY_DELIVERY_VERSION
-                    if getattr(project,'company_reading_mode','detailed')=='analysis_with_annex':
-                        from report_agents.company_presentation import delivery_bundle
-                        annex=getattr(project,'company_evidence_annex_html','')
-                        bundle,bundle_metadata=delivery_bundle(docx_payload,annex)
-                        artifact_metadata.update(bundle_metadata)
-                        artifact_metadata['evidence_native_input_sha256']=(getattr(project,'company_evidence_annex_manifest',{}) or {}).get('native_input_sha256')
-                        artifact_metadata['company_source_captions']=getattr(project,'company_source_captions',{}) or {}
-                        artifact_metadata['evidence_annex_object_key']=research_store.put_text(
-                            f'projects/{project.id}/{artifact_type}/{artifact_type}_v{version}_evidence.html',annex,'text/html; charset=utf-8')
-                        artifact_metadata['delivery_bundle_object_key']=research_store.put_bytes(
-                            f'projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.zip',bundle,'application/zip')
+                if company_report:
+                    analysis_with_annex=getattr(project,'company_reading_mode','detailed')=='analysis_with_annex'
+                    chapter_annex=getattr(project,'company_chapter_appendix_html','') if getattr(project,'company_reader_excerpts',{}) else ''
+                    annex=getattr(project,'company_evidence_annex_html','') if analysis_with_annex else ''
                     if pdf_payload:
                         artifact_metadata.update(audit_pdf_layout(pdf_payload,docx_payload))
-                    contract=getattr(project,'company_delivery_contract',{}) or {}
-                    if (contract.get('report_sha256')!=report_hash(content) or contract.get('version')!=COMPANY_DELIVERY_VERSION or
-                            contract.get('reading_format')!=getattr(project,'company_reading_mode','detailed')):
-                        contract=assess_delivery(project,content)
-                    try:self._validate_delivery_report(project,content)
-                    except Exception as exc:
-                        artifact_metadata['quality_warning']=str(exc) if isinstance(exc,RuntimeError) else 'company_delivery_validation_failed:'+type(exc).__name__
+                    if analysis_with_annex or chapter_annex:
+                        from report_agents.company_presentation import delivery_bundle
+                        bundle,bundle_metadata=delivery_bundle(docx_payload,annex,chapter_annex=chapter_annex)
+                        artifact_metadata.update(bundle_metadata)
                     artifact_metadata.update(finalize_export(artifact_metadata,contract,render_metadata))
+                    if not review_draft and artifact_metadata['requires_human_review']:
+                        # An export-only failure can surface after rendering a content pass.
+                        # Regenerate the Word and bundle with the correct draft label.
+                        docx_payload=markdown_to_docx_bytes(content,title=title,review_draft=True,
+                                                            outline=export_outline,document_kind=document_kind)
+                        artifact_metadata.update(validate_docx(docx_payload,content,export_outline))
+                        if pdf_payload:
+                            pdf_payload=b''
+                            artifact_metadata.update(docx_render_status='not_checked',docx_layout_status='not_checked')
+                            artifact_metadata.pop('docx_render_page_count',None)
+                            artifact_metadata.pop('docx_render_engine',None)
+                        if analysis_with_annex or chapter_annex:
+                            bundle,bundle_metadata=delivery_bundle(docx_payload,annex,chapter_annex=chapter_annex)
+                            artifact_metadata.update(bundle_metadata)
+                    if analysis_with_annex or chapter_annex:
+                        if analysis_with_annex:
+                            artifact_metadata['evidence_native_input_sha256']=(getattr(project,'company_evidence_annex_manifest',{}) or {}).get('native_input_sha256')
+                            artifact_metadata['company_source_captions']=getattr(project,'company_source_captions',{}) or {}
+                            artifact_metadata['evidence_annex_object_key']=research_store.put_text(
+                                f'projects/{project.id}/{artifact_type}/{artifact_type}_v{version}_evidence.html',annex,'text/html; charset=utf-8')
+                        artifact_metadata['delivery_bundle_object_key']=research_store.put_bytes(
+                            f'projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.zip',bundle,'application/zip')
+                artifact_metadata['docx_object_key'] = research_store.put_bytes(
+                    f"projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.docx",
+                    docx_payload, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                 if pdf_payload:
                     artifact_metadata["pdf_object_key"] = research_store.put_bytes(
                         f"projects/{project.id}/{artifact_type}/{artifact_type}_v{version}.pdf",
@@ -9651,7 +10383,7 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 'object_key','artifact_metadata','created_by','created_at'])
         else:
             db.refresh(artifact)
-        if artifact_type == "desktop_report":
+        if artifact_type == "desktop_report" and not paused_company_review:
             from report_knowledge import sync_report_safely
             sync_report_safely(db, project, artifact)
         if index_job:

@@ -234,7 +234,7 @@ def render_operations(package):
                 [r['period'],r.get('display_fact',r['fact']),r['mode'],refs(r)] for r in rows])
         else:lines+=['本章尚未取得可据以评估该维度的具体记录，结论待核验。']
         lines+=['',BOUNDARIES[aspect],'']
-    lines+=['### 后续核验材料','']+['- '+gap for gap in package['information_gaps']]
+    lines+=['**资料限制**','']+['- '+gap for gap in package['information_gaps']]
     return '\n'.join(lines)
 
 

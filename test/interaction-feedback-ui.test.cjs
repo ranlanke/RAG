@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function deferred() { let resolve, reject; const promise = new Promise((a,b)=>{resolve=a;reject=b;}); return {promise,resolve,reject}; }
 const tick = () => new Promise(setImmediate);
-function app(fetcher) {
+function app(fetcher,confirm) {
   let definition, nextTimer=0, downloads=0;
   const notices=[], timers=new Map(), expansions=[];
   const component={component(){return this;},use(){return this;},mount(){}};
@@ -14,7 +14,7 @@ function app(fetcher) {
     fetch:fetcher,
     AccountManagement:{},PersonalHome:{},ReportVersions:{},CompanyKnowledge:{},
     localStorage:{getItem(){return null;},setItem(){},removeItem(){}},
-    ElementPlus:{ElMessage:Object.fromEntries(['success','error','warning','info'].map(kind=>[kind,text=>notices.push([kind,text])]))},
+    ElementPlus:{ElMessage:Object.fromEntries(['success','error','warning','info'].map(kind=>[kind,text=>notices.push([kind,text])])), ElMessageBox:{confirm}},
     setTimeout(fn,ms){const id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout(id){timers.delete(id);},
     setInterval(){return 1;},clearInterval(){},AbortController,TextDecoder,
     FormData:class{append(){}},
@@ -88,9 +88,12 @@ test('already cancelled reads never send a request',async()=>{
 });
 
 test('read failures explain network or unreadable service responses without exposing raw HTML or parser internals',async()=>{
-  const {state}=app();
-  state.authFetch=async()=>{throw new TypeError('Failed to fetch');};
-  await assert.rejects(state.readJSON('/research/home','首页读取失败'),/首页读取失败：网络连接失败/);
+  const {state,timers}=app(); let attempts=0;
+  state.authFetch=async()=>{attempts++;throw new TypeError('Failed to fetch');};
+  const networkFailure=assert.rejects(state.readJSON('/research/home','首页读取失败'),/首页读取失败：网络连接失败/);
+  await tick();const retry=[...timers.values()].find(timer=>timer.ms===400);assert.ok(retry);
+  retry.fn();await networkFailure;
+  assert.equal(attempts,2);
   state.authFetch=async()=>({ok:false,json:async()=>{throw new SyntaxError('PRIVATE_HTML_FRAGMENT');}});
   await assert.rejects(state.readJSON('/research/home','首页读取失败'),error=>/服务暂时不可用/.test(error.message)&&!error.message.includes('PRIVATE_'));
   state.authFetch=async()=>({ok:true,json:async()=>{throw new SyntaxError('PRIVATE_HTML_FRAGMENT');}});
@@ -141,7 +144,56 @@ test('stream errors release the reader and EOF alone never claims a successful r
   await assert.rejects(state.readWorkflowEvents(stream.response,state.token,event=>{if(event.type==='error')throw new Error(event.content);}),/Synthetic failure/);
   assert.equal(stream.closed(),true);
   state.authFetch=async()=>({ok:true,...eventResponse([]).response});state.refreshAfterWorkflow=async()=>{};
-  await assert.rejects(state.runExistingWorkflow({id:1,target_type:'industry'},{}),/尚未确认任务完成/);
+  await assert.rejects(state.runExistingWorkflow({id:1,target_type:'industry'},{}),/暂时无法确认后台任务状态/);
+});
+
+test('company startup waits for a workflow receipt instead of HTTP, heartbeat or pause',async()=>{
+  const {state,notices}=app();
+  const project={id:1,target_type:'company',status:'draft'};
+  state.refreshAfterWorkflow=async()=>{};
+  const send = (...events) => {
+    state.authFetch=async()=>({ok:true,...eventResponse(
+      events.map(event=>Buffer.from('data: '+JSON.stringify(event)+'\n\n'))).response});
+  };
+  let confirmations=0;
+  const onStarted=()=>{confirmations++;};
+  send({type:'error',content:'研究任务名额已占用'});
+  await assert.rejects(state.runExistingWorkflow(project,{},onStarted),/名额已占用/);
+  assert.equal(confirmations,0);
+  send({type:'trace_step',stage:'workflow',status:'running'},
+    {type:'trace_step',stage:'workflow',heartbeat:true,status:'running'},
+    {type:'paused',content:'账户余额不足',provider_balance_resume_token:'resume-fixture'});
+  await state.runExistingWorkflow(project,{},onStarted);
+  assert.equal(confirmations,0);
+  assert.equal(project.status,'paused');
+  assert.equal(state.companyBalanceStops[1].resumeToken,'resume-fixture');
+  assert.deepEqual(notices,[['info','账户余额不足']]);
+  const ack={type:'trace_step',stage:'report',status:'running',run_started:true};
+  send({type:'trace_step',stage:'report',status:'running'},ack,ack,{type:'result',project});
+  await state.runExistingWorkflow(project,{},onStarted);
+  assert.equal(confirmations,1);
+});
+
+test('company reload asks for balance confirmation before issuing a resume',async()=>{
+  const pending=deferred(), sends=[];
+  const {state}=app(undefined,()=>pending.promise);
+  state.authFetch=async()=>json({intake:{company_name:'样本'},provider_balance_resume_token:'checkpoint-fixture'});
+  state.runExistingWorkflow=async(project,intake)=>{sends.push(intake);};
+  const task={id:1,target_type:'company',status:'paused'};
+  const running=state.rerunProject(task);
+  await tick();
+  assert.equal(sends.length,0);
+  pending.resolve();
+  await running;
+  assert.equal(sends[0].provider_balance_resume_token,'checkpoint-fixture');
+});
+
+test('company reload keeps the task paused when recharge is not confirmed',async()=>{
+  const {state}=app(undefined,()=>Promise.reject(new Error('cancel')));
+  state.authFetch=async()=>json({intake:{},provider_balance_resume_token:'checkpoint-fixture'});
+  state.runExistingWorkflow=async()=>assert.fail('resume sent without confirmation');
+  await state.rerunProject({id:1,target_type:'company',status:'paused'});
+  assert.equal(state.actionErrors['rerun:1'],undefined);
 });
 
 test('overlapping progress timers share one read and recover after a failed poll',async()=>{
@@ -171,7 +223,7 @@ test('rerun parameter timeout clears waiting feedback without ever starting rese
   assert.match(state.actionErrors['rerun:1'].message,/加载(?:重跑|重新生成)参数失败.*读取超时/);
   assert.match(state.actionErrors['rerun:1'].advice,/本次未启动研究/);
   assert.match(state.actionErrors['rerun:1'].advice,/读取成功后提交研究请求/);
-  assert.ok(notices.some(([kind,text])=>kind==='error'&&/未启动任何研究任务/.test(text)));
+  assert.ok(notices.some(([kind,text])=>kind==='error'&&/不会自动重试研究提交/.test(text)));
   body.resolve({intake:{}});await tick();assert.equal(runs,0);
 });
 
@@ -252,7 +304,7 @@ test('read timeout includes response-body time, aborts only the read, and does n
   state.authFetch=async(url,options)=>{calls++;signal=options.signal;return {ok:true,json:()=>body.promise};};
   const pending=state.readJSON('/research/projects/1/run-intake','读取复核参数失败',25);
   await tick();const timer=[...timers.values()].find(t=>t.ms===25);assert.ok(timer);
-  timer.fn();await assert.rejects(pending,/读取超时.*未启动任何研究任务/);
+  timer.fn();await assert.rejects(pending,/读取超时.*不会自动重试研究提交/);
   assert.equal(signal.aborted,true);assert.equal(calls,1);assert.equal(timers.size,0);
 });
 

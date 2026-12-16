@@ -454,6 +454,9 @@ def _bind_literal(value, raw):
 
 def review_primary_events(sources, target, as_of, invoke, *, cache=None, trace_emit=None):
     """Select and separately verify only relevant original regulator passages."""
+    from company_flow_state import CompanyFlowLimit
+    from research_workflow import WorkflowPaused
+
     invoke = bounded_company_invoke(invoke)
     events, receipts = [], []
     cached = {r['source_url']: r for r in reviewed_event_records(cache, sources, target, as_of)}
@@ -577,6 +580,8 @@ def review_primary_events(sources, target, as_of, invoke, *, cache=None, trace_e
                 if errors: raise ValueError(','.join(errors))
             receipt['semantic_attempts'] = semantic_attempts
             events.append(value); receipt.update(state='accepted', independent_check=check)
+        except (CompanyFlowLimit, WorkflowPaused):
+            raise
         except Exception as exc:
             receipt.update(state='requires_review', error_type=type(exc).__name__, error=str(exc)[:300])
         receipts.append(receipt)

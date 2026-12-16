@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from report_agents.company_assessment import (
-    RUBRIC, METRICS, _financial_scores, aggregate_scores, assessment_errors,
+    RUBRIC, METRICS, _financial_scores, aggregate_scores, assessment_errors, assessment_score_presentation_errors,
     build_assessment_package, capital_status_observations, control_score,
     execution_score, financial_observations, funding_score,
-    internal_control_observations, outcome_observations, render_assessment,
+    internal_control_observations, outcome_observations, project_assessment_scores, render_assessment,
     score_row, filing_cutoff,
 )
 from report_agents.company_risk_register import source_anchor
@@ -40,6 +40,40 @@ def src(year=2025, half=False, integers=False, amounts=None, extra=None, index=1
 def base(s):return {**source_anchor(s,defaultdict(list)),'entity':ROOT}
 
 
+def test_third_quarter_scores_use_cumulative_group_statements_after_publication():
+    owner = f'编制单位：{ROOT}\n审计类型：未经审计\n单位：元 币种：人民币'
+    columns = '2026 年前三季度\n（1-9 月）\n2025 年前三季度\n（1-9 月）'
+    cash = '经营活动产生的现金流量净额'
+    pages = [
+        {'page': 1, 'text': f'{ROOT}\n2026年第三季度报告\n本报告期 营业收入 40 45'},
+        {'page': 2, 'text': f'合并资产负债表\n2026年9月30日\n{owner}'},
+        {'page': 3, 'text': f'合并利润表\n{owner}\n{columns}\n其中：营业收入 130 120'},
+        {'page': 4, 'text': '1.归属于母公司股东的净利\n润（净亏损以“-”号填列） -20 -30'},
+        {'page': 5, 'text': f'合并现金流量表\n{owner}\n{columns}\n{cash} -10 -15'},
+        {'page': 6, 'text': f'母公司现金流量表\n{owner}\n{columns}\n{cash} 600 500'},
+    ]
+    original = {
+        'title': f'{ROOT}2026年第三季度报告',
+        'url': 'https://static.cninfo.com.cn/finalpage/2026-10-31/1225648003.PDF',
+        'content': '\n'.join(page['text'] for page in pages),
+        'source_metadata': {'content_kind': 'pdf_text_extracted', 'fetch_status': 'done', 'document_pages': pages},
+    }
+    rows = financial_observations(original, base(original))
+    assert [(row['metric'], row['value'], row['previous_value'], row['page']) for row in rows] == [
+        (METRICS[0], '130', '120', 3), (METRICS[1], '-20', '-30', 4), (METRICS[2], '-10', '-15', 5),
+    ]
+    assert all(row['cutoff'] == '2026-09-30' and row['publication_date'] == '2026-10-31' for row in rows)
+
+    half = src(year=2026, half=True)
+    for as_of, expected in [('2026-10-30', '2026-06-30'), ('2026-11-01', '2026-09-30')]:
+        records = build(half, original, intake={'as_of_date': as_of})['financial_observations']
+        assert max(row['cutoff'] for row in records) == expected
+
+    pages[4]['text'] = pages[4]['text'].replace('前三季度', '第三季度').replace('1-9', '7-9')
+    pages[0]['text'] += '\n参见2026年半年度报告\n' + half['source_metadata']['document_pages'][1]['text']
+    assert not financial_observations(original, base(original))
+
+
 def build(*sources,**kwargs):
     return build_assessment_package({'facts':[]},ROOT,list(sources),intake=kwargs.pop('intake',{'as_of_date':'2026-10-14'}),**kwargs)
 
@@ -55,6 +89,72 @@ def test_weights_are_explicit_company_performance_not_evidence_coverage():
     assert sum(d['weight'] for d in RUBRIC)==100
     assert [d['weight'] for d in RUBRIC]==[20,25,15,15,15,10]
     assert all('覆盖' not in d['name'] and '信用等级' not in d['name'] for d in RUBRIC)
+
+
+def test_visible_assessment_scores_require_exact_weights_totals_and_originals():
+    package=build(src())
+    text=render_assessment(package)
+    assert package['aggregate']['possible_range']
+    assert not assessment_score_presentation_errors(text,package)
+    changed_total=text.replace('已评分项原始贡献为','已评分项原始贡献为9',1)
+    assert '正文综合观察分或缺项区间与分项计算不一致' in assessment_score_presentation_errors(changed_total,package)
+    changed_weight=text.replace('| 收入延续与增长 20% |','| 收入延续与增长 21% |',1)
+    assert '正文分项评分或固定权重与原件评分数据不一致' in assessment_score_presentation_errors(changed_weight,package)
+    scored,= [line for line in text.splitlines() if line.startswith('| 收入延续与增长 20% |')]
+    no_original='|'.join(scored.split('|')[:3]+['未给原件','核对',''])
+    assert '收入延续与增长的正文评分缺少对应原件定位' in assessment_score_presentation_errors(
+        text.replace(scored,no_original,1),package)
+
+
+def test_issuer_fund_share_transfer_without_page_metadata_stays_out_of_funding_score():
+    source = {
+        'title': '股票代码：000000 公告编号：2026-01',
+        'url': 'https://static.cninfo.com.cn/filing.pdf',
+        'content': (
+            '## 股票代码：000000 公告编号：2026-01\n\n'
+            f'#### {ROOT} 关于转让参与认购的产业投资基金份额的公告\n\n'
+            f'{ROOT}（以下简称“公司”）计划将持有的甲基金未实缴的2,250.9557\n\n'
+            '万元基金份额转让给乙公司，转让价格为 0 元。上述转让完成后，公司仍持有一部分份额。'
+        ),
+    }
+    package = build(source)
+    row, = package['non_scoring_observations']
+    assert row['entity'] == ROOT
+    assert '2,250.9557' in row['fact'] and '转让价格为 0 元' in row['fact']
+    assert '交割状态另核' in row['boundary']
+    assert next(d for d in package['dimensions'] if d['id'] == 'funding')['score'] is None
+    report = render_assessment(package)
+    assert '公告所载事项原文' in report
+    assert '投资方披露已取得' not in report
+
+
+def test_assessment_next_steps_reuse_reviewed_risk_evidence():
+    package = build(src())
+    event = {'label':'设备合同纠纷', 'followup':'查后续裁判及支付凭证',
+             'fact_record':{'unknown':'实际支付仍待确认', 'evidence_ids':['E-000000000099']}}
+    text = render_assessment(package, reviewed_events=[event])
+    ending = text.split('### 核心制约与下一步判断条件')[1]
+    assert '设备合同纠纷。实际支付仍待确认。查后续裁判及支付凭证。[E-000000000099]' in ending
+    assert '若发现具体风险' not in ending
+    assert not assessment_errors(text, package, reviewed_events=[event])
+
+
+def test_assessment_writer_rebuilds_an_older_scoring_checkpoint_from_saved_originals():
+    from report_agents.company_assessment import VERSION
+    from report_agents.company_report_agent import CompanyReportAgent
+
+    original=src()
+    old=build(original)
+    old['version']='company-assessment-previous'
+    old['aggregate']['known_contribution']=0
+    project=SimpleNamespace(target_name=ROOT,sources=[original],company_assessment_package=old,
+                            company_research_intake={'as_of_date':'2026-10-14'})
+    writer=CompanyReportAgent()
+    rendered=writer._write_assessment(project,old,lambda *_args,**_kwargs:None)
+    current=project.company_assessment_package
+    assert current['version']==VERSION and current['aggregate']['known_contribution']>0
+    assert old['aggregate']['known_contribution']==0
+    assert not assessment_errors(rendered,current)
 
 
 def platform_source_record(text):
@@ -264,6 +364,54 @@ def test_actual_adverse_internal_control_opinion_not_treated_as_effective():
 def test_financial_statement_audit_and_company_self_assessment_do_not_replace_control_opinion():
     s=src(extra=[{'page':50,'text':'审计报告\n标准无保留意见。本公司自评内部控制有效。'}])
     assert not internal_control_observations(s,base(s))
+
+
+def test_standalone_control_report_uses_audited_date_and_never_guesses_page():
+    report={'title':ROOT+' 内部控制审计报告 2025年12月31日',
+            'url':'https://static.cninfo.com.cn/finalpage/2026-04-18/file.PDF',
+            'content':f'{ROOT}\n内部控制审计报告\n2025年12月31日\n\n'
+                      f'{ROOT}全体股东：按照审计准则，我们审计了{ROOT}2025年12月31日的财务报告内部控制的有效性。'
+                      f'\n四、财务报告内部控制审计意见\n我们认为，{ROOT}按照基础规范在所有重大方面保持了有效的财务报告内部控制。'}
+    result=build(src(),report)
+    dimension=next(d for d in result['dimensions'] if d['id']=='control')
+    assert dimension['score']==3
+    observation,=dimension['records']
+    assert observation['cutoff']=='2025-12-31' and observation['publication_date']=='2026-04-18'
+    assert observation['page'] is None and '我们认为，' in observation['evidence_quote']
+    older={**report,'url':'https://static.cninfo.com.cn/finalpage/2025-03-29/prior.PDF',
+           'title':report['title'].replace('2025','2024'),
+           'content':report['content'].replace('2025年12月31日','2024年12月31日')}
+    updated=build(src(),report,older)
+    assert next(d for d in updated['dimensions'] if d['id']=='control')['score']==4
+    stale=render_assessment(result)
+    assert assessment_score_presentation_errors(stale,updated)
+    repaired=project_assessment_scores(stale,updated)
+    assert not assessment_score_presentation_errors(repaired,updated)
+    assert project_assessment_scores(repaired,updated)==repaired
+    new_dimension=next(d for d in updated['dimensions'] if d['id']=='control')
+    old_evidence=new_dimension['records'][-1]['evidence_ids'][0]
+    absent_source=repaired.replace('［'+old_evidence+'］','')
+    assert '财务报告内控结果的正文评分缺少对应原件定位' in assessment_score_presentation_errors(absent_source,updated)
+    paged = {**report, 'source_metadata': {'document_pages': [
+        {'page': 1, 'text': f'{ROOT}\n内部控制审计报告'},
+        {'page': 2, 'text': report['content'].split('\n\n', 1)[1]},
+    ]}}
+    with_original_page = build(src(), paged, older)
+    assert updated['aggregate'] == with_original_page['aggregate']
+    missing_locator = '财务报告内控结果的正文评分缺少对应原件定位'
+    assert missing_locator in assessment_score_presentation_errors(repaired, with_original_page)
+    with_locator = project_assessment_scores(repaired, with_original_page)
+    assert '2025-12-31审计意见（PDF 第 2 页）' in with_locator
+    assert not assessment_score_presentation_errors(with_locator, with_original_page)
+    assert project_assessment_scores(with_locator, with_original_page) == with_locator
+    wrong_page = with_locator.replace('2025-12-31审计意见（PDF 第 2 页）', '2025-12-31审计意见（PDF 第 3 页）')
+    assert missing_locator in assessment_score_presentation_errors(wrong_page, with_original_page)
+    for wrong in ({**report,'content':report['content'].replace(ROOT+'全体股东',CHILD+'全体股东')},
+                  {**report,'url':'https://example.invalid/company-audit.pdf'}):
+        unsupported=build(src(),wrong)
+        assert next(d for d in unsupported['dimensions'] if d['id']=='control')['score'] is None
+    earlier=build(src(),report,intake={'as_of_date':'2026-04-17'})
+    assert next(d for d in earlier['dimensions'] if d['id']=='control')['score'] is None
 
 
 def test_same_control_opinion_mirrors_cannot_earn_continuity_bonus():

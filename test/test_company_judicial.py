@@ -6,8 +6,8 @@ import pytest
 
 from company_risk import drilldown_tools, document_requests
 from report_agents.company_judicial import (
-    _structured, build_judicial_package, court_record, judicial_errors,
-    litigation_rows, render_judicial, stage,
+    _structured, build_judicial_package, case_catalog_rollups, court_record, judicial_errors,
+    litigation_rows, project_case_catalog_outcomes, render_judicial, stage,
 )
 from test_company_history import filing
 
@@ -47,6 +47,37 @@ def test_zero_hit_and_record_counts_never_become_global_assurances():
     assert '不能相加为案件数' in t and judicial_errors(t,p)==[]
 
 
+def test_case_catalog_rollup_keeps_individual_results_and_bounds_appeal_and_execution():
+    first = '（2023）粤01民初1号'
+    second = '（2023）粤02民初2号'
+    catalog = (f'第三方平台列示{NAME}涉{first}技术委托开发合同纠纷、'
+               f'{second}服务合同纠纷（按撤诉处理）。'
+               '上述案件多已结案或处于程序终结状态，未显示公司承担重大败诉责任或执行义务。'
+               '[E-000000000001]')
+    first_instance = {
+        'url': 'https://www.cbi360.net/hhb/sg_99/fy_123.html',
+        'title': '青禾食品有限公司一审民事判决书',
+        'content': f'某市人民法院\n民事判决书\n{first}\n原告（反诉被告）：万叶科技有限公司。'
+                   f'被告（反诉原告）：{NAME}。\n判决如下：驳回万叶科技有限公司的本诉诉讼请求；'
+                   f'驳回{NAME}的反诉诉讼请求。\n本诉案件受理费300元，由万叶科技有限公司负担，'
+                   f'反诉案件受理费100元，由{NAME}负担。\n如不服本判决，可上诉。'
+                   '审判员张某\n二〇二三年五月二十二日\n书记员李某',
+    }
+    assert case_catalog_rollups(catalog)
+    revised = project_case_catalog_outcomes(catalog, NAME, [first_instance], '2023-12-31')
+    assert '后续审理、生效及履行情况按各案文书核对' in revised
+    assert f'{first}一审驳回本诉和反诉。双方各自承担对应案件受理费。' in revised
+    assert f'{second}服务合同纠纷（按撤诉处理）' in revised and revised.count('一审驳回') == 1
+    assert not case_catalog_rollups(revised)
+    assert project_case_catalog_outcomes(revised, NAME, [first_instance]) == revised
+    assert '一审驳回' not in project_case_catalog_outcomes(catalog, NAME, [first_instance], '2023-05-01')
+    unrelated = {**first_instance, 'content': first_instance['content'].replace(NAME, '其他公司')}
+    assert '一审驳回' not in project_case_catalog_outcomes(catalog, NAME, [unrelated], '2023-12-31')
+    cited_in_reasoning = {**first_instance, 'content': first_instance['content'].replace(
+        '本诉案件受理费300元', '本院判决如下：驳回反诉。\n本诉案件受理费300元')}
+    assert '一审驳回' not in project_case_catalog_outcomes(catalog, NAME, [cited_in_reasoning], '2023-12-31')
+
+
 def test_explicit_query_time_wins_over_later_database_import_time():
     c,s=structured('get_company_risk_scan',SCAN)
     s['created_at']='2026-10-16T09:30:00'
@@ -79,7 +110,9 @@ def test_provider_nohit_prose_is_cleaned_into_scoped_lookup():
 
 @pytest.mark.parametrize('result,label',[('准许原告撤回起诉。','非实体胜败'),('本案移送乙法院。','管辖'),
     ('本案中止诉讼。','非结案'),('经调解达成协议。','履行待核'),('驳回原告的起诉。','非实体请求'),
-    ('驳回原告全部诉讼请求。','实体请求'),('正在执行。','未证明执行完毕')])
+    ('驳回原告全部诉讼请求。','实体请求'),('正在执行。','未证明执行完毕'),
+    ('冻结被申请人的银行存款500万元，或者查封相应价值的财产。','实际保全和履行待核'),
+    ('驳回上诉，维持原判。','二审维持原判')])
 def test_procedural_results_keep_their_actual_meaning(result,label):assert label in stage(result)
 
 

@@ -31,18 +31,40 @@ REVIEW_CRITERIA = ('factual_support', 'scope_and_attribution', 'semantic_retenti
 QUANTITY_SCRIPT = str.maketrans('萬億幣歐鎊臺韓圓','万亿币欧镑台韩圆')
 
 
-def editorial_policy_fingerprint():
+def editorial_policy_fingerprint(*, signature_only=False, include_summary=True):
     # Actual instructions and rule implementation, rather than a manually
     # maintained label alone, invalidate old producer AND reviewer receipts.
     from . import company_editorial_context,company_chapter_placements,company_chapter_agent,company_summary
     backend=Path(__file__).resolve().parents[1]
-    modules=(Path(__file__),Path(company_editorial_context.__file__),Path(company_chapter_placements.__file__),
-             Path(company_chapter_agent.__file__),Path(company_summary.__file__),backend/'company_reading.py',
-             backend/'research_workflow.py')
-    return fingerprint([VERSION,[hashlib.sha256(p.read_text(encoding='utf-8').encode()).hexdigest() for p in modules],
-        proposal_prompt([], '', 2, ''),audit_prompt([],[],''),
+    import ast
+    tree=ast.parse(Path(__file__).read_text(encoding='utf-8'))
+    scheduling={'editorial_policy_fingerprint','editorial_batches','_legacy_policy_aliases'}
+    tree.body=[n for n in tree.body if not isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) or n.name not in scheduling]
+    semantic_sha=hashlib.sha256(ast.dump(tree).encode()).hexdigest()
+    workflow=ast.parse((backend/'research_workflow.py').read_text(encoding='utf-8'))
+    invoke=next(n for n in ast.walk(workflow) if isinstance(n,ast.FunctionDef) and n.name=='_invoke_company_report_editor')
+    modules=(Path(company_editorial_context.__file__),Path(company_chapter_placements.__file__),
+             Path(company_chapter_agent.__file__),*((Path(company_summary.__file__),) if include_summary else ()),
+             backend/'company_reading.py',
+             Path(__file__).with_name('company_relay_review.py'),
+             Path(__file__).with_name('company_relay_draft.py'),
+             )
+    signature=fingerprint([VERSION,semantic_sha,[hashlib.sha256(p.read_text(encoding='utf-8').encode()).hexdigest() for p in modules],
+        hashlib.sha256(ast.dump(invoke).encode()).hexdigest(),proposal_prompt([], '', 2, ''),audit_prompt([],[],'')])
+    if signature_only:return signature
+    return fingerprint([signature,
         {key:os.getenv(key,'') for key in ('MODEL','BASE_URL','COMPANY_REPORT_EDITOR_MAX_COMPLETION_TOKENS',
              'COMPANY_REPORT_EDITOR_REASONING_EFFORT','COMPANY_REPORT_EDITOR_THINKING_BUDGET')}])
+
+
+def _legacy_policy_aliases():
+    """One reviewed migration; arbitrary future semantic changes cannot match."""
+    manifest=json.loads(Path(__file__).with_name('company_editorial_policy_legacy.json').read_text(encoding='utf-8'))
+    if manifest['semantic_signature']!=editorial_policy_fingerprint(signature_only=True):return set()
+    config={key:os.getenv(key,'') for key in ('MODEL','BASE_URL','COMPANY_REPORT_EDITOR_MAX_COMPLETION_TOKENS',
+            'COMPANY_REPORT_EDITOR_REASONING_EFFORT','COMPANY_REPORT_EDITOR_THINKING_BUDGET')}
+    return {fingerprint([VERSION,manifest['legacy_module_hashes'],proposal_prompt([], '',2,''),audit_prompt([],[],''),config])} | {
+        fingerprint([signature,config]) for signature in manifest.get('previous_semantic_signatures',[])}
 
 
 def quantity_text(text):
@@ -428,6 +450,9 @@ def comparable_conflicts(records):
 
 
 def editorial_batches(records, max_records=16, max_chars=22000, max_propositions=48):
+    if any((r.get('context') or {}).get('chapter_question_owner') for r in records):
+        max_chars=min(max_chars,max(2000,int(os.getenv('COMPANY_EDITORIAL_BATCH_CHARS','6000'))))
+        max_records=min(max_records,4)
     buckets = defaultdict(list)
     for row in records:
         d = row['decision']
@@ -850,10 +875,11 @@ def native_propositions(row):
     return result
 
 
-def parse_json_response(raw):
+def parse_json_response(raw, *, array_field=None):
     text=re.sub(r'^```(?:json)?\s*|\s*```$','',str(raw).strip(),flags=re.I)
     text=re.sub(r'^JSON\s*\n','',text,flags=re.I)
     value=json.loads(text,strict=False)
+    if array_field and isinstance(value,list):value={array_field:value}
     if not isinstance(value,dict):raise ValueError('not_json_object')
     return value
 
@@ -1129,16 +1155,25 @@ def combine_supplement(answer,protected,missing):
     return {'findings':[{**f,'information_ids':list(f['information_ids'])} for f in protected]+extras}
 
 
-def build_editorial_package(usage, outline, target, invoke, *, previous=None, workers=None, emit=None, trace_emit=None, feedback=None, receipt_callback=None, chapter_agents=None, originals=None):
+def build_editorial_package(usage, outline, target, invoke, *, previous=None, workers=None, emit=None, trace_emit=None, feedback=None, receipt_callback=None, chapter_agents=None, originals=None,draft_only=False):
     """Synthesize every usable information record; repair only failed batches.
 
     Reuse requires identical native proofs, decisions, model version and reviewed
     output. The final document still receives its own independent review.
     """
+    from .company_review_policy import semantic_review_enabled
+    if semantic_review_enabled(usage.get('records',[])) and any(
+            r.get('decision',{}).get('status')=='use' for r in usage.get('records',[])):
+        from .company_semantic_review import build_package
+        return build_package(usage,target,invoke,previous,receipt_callback,draft_only,chapter_agents,outline,originals=originals)
     invoke = bounded_company_invoke(invoke)
+    from queue import Queue,Empty
+    from concurrent.futures import wait,FIRST_COMPLETED
+    progress=Queue()
     records = [r for r in usage.get('records', []) if r.get('decision', {}).get('status') == 'use']
     from .company_editorial_context import make_evidence_context
     policy=editorial_policy_fingerprint()
+    compatible_policies={policy}|_legacy_policy_aliases()
     previous = previous or {}; prior = {}; draft_prior = {};carried_feedback={}
     feedback=deepcopy(feedback or [])
     for issue in feedback:
@@ -1163,12 +1198,21 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
             # native batch on resume. Dropping it would discard the repaired
             # receipt and regenerate its pre-repair prose.
             carried_feedback[frozenset(ids)]=critique
-            if receipt.get('policy_sha256')!=policy or receipt.get('evidence_context_sha256')!=fingerprint(make_evidence_context(native,originals)):continue
+            if receipt.get('policy_sha256') not in compatible_policies or receipt.get('evidence_context_sha256')!=fingerprint(make_evidence_context(native,originals)):continue
             payload['version']=VERSION;key=fingerprint(payload)
-            migrated={**deepcopy(receipt),'input_sha256':key}
+            migrated={**deepcopy(receipt),'input_sha256':key,'policy_sha256':policy}
             if previous['version']!=VERSION:migrated['revalidated_from_version']=previous['version']
             if receipt.get('accepted'):prior[key]=migrated
-            else:draft_prior[key]=migrated
+            else:
+                older=draft_prior.get(key)
+                def proposed_text(receipt):
+                    attempts=receipt.get('attempts') or []
+                    return attempts[-1].get('proposal') if attempts else {'findings':receipt.get('findings',[])}
+                if older and fingerprint(proposed_text(older))==fingerprint(proposed_text(migrated)):
+                    saved={r['input_sha256']:r for r in older.get('audit_slices',[])}
+                    saved.update({r['input_sha256']:r for r in migrated.get('audit_slices',[])})
+                    migrated['audit_slices']=list(saved.values())
+                draft_prior[key]=migrated
     def call_json(role, prompt, chapter_agent=None):
         def call(role, text):
             return chapter_agent.invoke(invoke, role, text, trace_emit) if chapter_agent else invoke(role, text, trace_emit)
@@ -1195,7 +1239,9 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
         def json_call(role, prompt):
             nonlocal call_role
             call_role = role
-            stage=('support_binding' if '归属修复' in role else 'review_record' if ('编号格式' in role or
+            stage=('write_slice_'+role.rsplit(':',1)[-1] if role.startswith('公司交付分组正文编写:') else
+                'review_slice_'+role.rsplit(':',1)[-1] if role.startswith('公司交付分组独立审稿:') else
+                'support_binding' if '归属修复' in role else 'review_record' if ('编号格式' in role or
                 ('审稿' in role and ('定位' in role or '格式' in role))) else 'review' if '审稿' in role else 'write')
             with step_budget(step_budgets.setdefault(stage,{})):
                 return call_json(role, prompt, chapter_agent)
@@ -1262,7 +1308,10 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
             break
         review_only_proposal=None
         draft=draft_prior.get(input_hash,{})
-        if any(e.startswith('editorial_call_failed:') for e in draft.get('errors',[])):
+        audit_slices=deepcopy(draft.get('audit_slices',[]))
+        draft_slices_saved=deepcopy(draft.get('draft_slices',[]))
+        draft_scope_complete=draft.get('draft_scope_complete',True)
+        if draft_scope_complete and any(e.startswith('editorial_call_failed:') for e in draft.get('errors',[])):
             old_attempts=draft.get('attempts') or []
             candidate=old_attempts[-1].get('proposal') if old_attempts else None
             if candidate and not parse_proposal(candidate,rows,chapter,aspect)[1]:
@@ -1272,10 +1321,35 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
                 protected=deepcopy(document_pin);missing=document_missing;protected_mode='document_targeted_repair'
             protected_ids=[f['finding_id'] for f in protected]
             attempt_mode=protected_mode
-            proposal = {}; audit = {}; findings=[];support_repair = {}; notation_repairs=[];audit_recheck={};id_recheck={}
+            proposal = {}; audit = {}; findings=[];support_repair = {}; notation_repairs=[];audit_recheck={};id_recheck={};review_diagnostic=None
             review_only=review_only_proposal is not None
             try:
-                proposal = deepcopy(review_only_proposal) if review_only else json_call('公司交付正文编写', prompt)
+                write_plans=[]
+                if not review_only and not protected and os.getenv('COMPANY_RELAY_SLICED_DRAFT_ENABLED','false').lower()=='true':
+                    from .company_relay_draft import draft_slices,run_sliced_draft
+                    write_plans=draft_slices(rows,target,chapter,aspect,packet,
+                        size=int(os.getenv('COMPANY_RELAY_DRAFT_PROPOSITIONS','4')))
+                if write_plans:
+                    draft_scope_complete=False
+                    def save_draft_slices(receipts,partial):
+                        nonlocal draft_slices_saved,proposal,findings
+                        draft_slices_saved=receipts
+                        partial_findings,_=parse_proposal(partial,rows,chapter,aspect)
+                        proposal=deepcopy(partial);findings=partial_findings
+                        if receipt_callback:
+                            progress.put(deepcopy({'input_sha256':input_hash,'policy_sha256':policy,
+                                'evidence_context_sha256':fingerprint(packet),'chapter':chapter,'aspect':aspect,
+                                'information_ids':[r['information_id'] for r in rows],'accepted':False,
+                                'findings':partial_findings,'audit':{},'errors':['editorial_call_failed:DraftSliceIncomplete'],
+                                'attempts':[{'proposal':partial}],'review_status':'review_incomplete',
+                                'draft_slices':receipts,'draft_scope_complete':False}))
+                    proposal,draft_slices_saved=run_sliced_draft(write_plans,chapter,aspect,
+                        lambda index,text:json_call('公司交付分组正文编写:'+str(index),text),
+                        previous=draft_slices_saved,save=save_draft_slices)
+                    draft_scope_complete=True
+                else:
+                    proposal = deepcopy(review_only_proposal) if review_only else json_call('公司交付正文编写', prompt)
+                    draft_scope_complete=True
                 if protected:proposal=combine_supplement(proposal,protected,missing)
                 # Natural prose is not rewritten by a numeric token fixer.
                 findings, errors = parse_proposal(proposal, rows, chapter, aspect)
@@ -1307,13 +1381,51 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
                 if not errors:
                     from .company_chapter_placements import placements as placement_choices
                     chosen_placements,_=placement_choices(proposal,rows)
-                    if receipt_callback:
-                        receipt_callback({'input_sha256':input_hash,'policy_sha256':policy,
+                    if receipt_callback and not draft_only:
+                        progress.put(deepcopy({'input_sha256':input_hash,'policy_sha256':policy,
                             'evidence_context_sha256':fingerprint(packet),'chapter':chapter,'aspect':aspect,
                             'information_ids':[r['information_id'] for r in rows],'accepted':False,
                             'findings':findings,'audit':{},'errors':['editorial_call_failed:ReviewNotStarted'],
-                            'attempts':[{'proposal':deepcopy(proposal)}],'review_status':'review_incomplete'})
-                    audit = json_call('公司交付正文独立审稿', audit_prompt(rows, findings, target,chosen_placements,evidence_context=packet))
+                            'attempts':[{'proposal':deepcopy(proposal)}],'review_status':'review_incomplete'}))
+                    if draft_only:
+                        errors=['editorial_call_failed:ReviewNotStarted']
+                        attempts.append({'proposal':deepcopy(proposal),'audit':{},'errors':errors,'review_only':review_only})
+                        break
+                    plans=[]
+                    if os.getenv('COMPANY_RELAY_SLICED_REVIEW_ENABLED','false').lower()=='true' and not chosen_placements:
+                        from .company_relay_review import review_slices,run_sliced_review
+                        plans=review_slices(rows,findings,target,packet,
+                            max_propositions=int(os.getenv('COMPANY_RELAY_REVIEW_PROPOSITIONS','8')))
+                    if plans:
+                        # Parent proofs and proposal are identical; only JSON key
+                        # ordering may differ from a persisted older slice hash.
+                        old_attempts=draft.get('attempts') or []
+                        if (review_only and old_attempts and
+                                fingerprint(proposal)==fingerprint(old_attempts[-1].get('proposal'))):
+                            from .company_relay_review import validate_slice
+                            by_scope={fingerprint(p['scope']):p for p in plans}
+                            for receipt in audit_slices:
+                                plan=by_scope.get(fingerprint(receipt.get('scope')))
+                                if plan and receipt.get('input_sha256')!=plan['input_sha256']:
+                                    try:validate_slice(receipt['response'],plan['scope'],findings)
+                                    except (ValueError,KeyError,TypeError):continue
+                                    receipt['rebound_from_input_sha256']=receipt['input_sha256']
+                                    receipt['input_sha256']=plan['input_sha256']
+                        def save_slices(receipts):
+                            nonlocal audit_slices
+                            audit_slices=receipts
+                            if receipt_callback:
+                                progress.put(deepcopy({'input_sha256':input_hash,'policy_sha256':policy,
+                                    'evidence_context_sha256':fingerprint(packet),'chapter':chapter,'aspect':aspect,
+                                    'information_ids':[r['information_id'] for r in rows],'accepted':False,
+                                    'findings':findings,'audit':{},'errors':['editorial_call_failed:ReviewNotFinished'],
+                                    'attempts':[{'proposal':deepcopy(proposal)}],'review_status':'review_incomplete',
+                                    'audit_slices':receipts}))
+                        audit,audit_slices=run_sliced_review(plans,findings,
+                            lambda index,text:json_call('公司交付分组独立审稿:'+str(index),text),
+                            previous=audit_slices,save=save_slices)
+                    else:
+                        audit = json_call('公司交付正文独立审稿', audit_prompt(rows, findings, target,chosen_placements,evidence_context=packet))
                     audit = bind_proposition_spans(rows,audit,findings)
                     errors = validate_audit(rows, findings, audit,chosen_placements)
                     rejected={v.get('finding_id') for v in (audit.get('findings') or []) if isinstance(v,dict) and v.get('status')!='supported'}
@@ -1346,12 +1458,17 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
             except CompanyFlowLimit:raise
             except Exception as exc:
                 errors = ['editorial_call_failed:' + type(exc).__name__]
+                code=str(exc)
+                review_diagnostic=getattr(exc,'company_review_diagnostic',None)
+                if review_diagnostic is None and isinstance(exc,ValueError) and re.fullmatch(r'[a-z_]+',code):
+                    review_diagnostic={'code':code,'role':call_role}
                 transport_error=failure_diagnostic(exc,stage=call_role) if isinstance(exc,CompanyModelUnavailable) else None
             else:transport_error=None
             attempts.append({'attempt': attempt + 1, 'proposal': proposal, 'audit': audit,
                              'support_repair':support_repair, 'notation_repairs':notation_repairs,
                              'repair_mode':attempt_mode if protected_ids else 'rewrite','protected_finding_ids':protected_ids,
                              'audit_recheck':audit_recheck,'information_id_recheck':id_recheck,
+                             'review_diagnostic':review_diagnostic,
                              'review_only':review_only,'last_call_role':call_role,
                              'observations':review_observations(rows,findings),'errors': list(errors),
                              'transport_error':transport_error})
@@ -1407,19 +1524,31 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
             'source_aspects':{r['information_id']:r['decision']['aspect'] for r in rows},
             'information_ids': [r['information_id'] for r in rows], 'accepted': accepted,
             'findings': findings, 'audit': audit, 'errors': errors, 'attempts': attempts, 'feedback':critique,
+            'audit_slices':audit_slices,
+            'draft_slices':draft_slices_saved,'draft_scope_complete':draft_scope_complete,
             'placements':list(chosen_placements.values()),'step_attempts':{k:v.get('attempts',0) for k,v in step_budgets.items()},
             'review_status':review_status}
     jobs = receipt_aware_batches(records,prior,target,feedback); batches = [];completed=[]
     count = max(1, min(6, workers or int(os.getenv('COMPANY_EDITORIAL_WORKERS', '3'))))
     with ThreadPoolExecutor(max_workers=count) as pool:
         futures={pool.submit(work,job):i for i,job in enumerate(jobs)}
-        for future in as_completed(futures):
-            batch=future.result();completed.append((futures[future],batch))
-            if receipt_callback:receipt_callback(batch)
-            if emit:
-                emit(trace_emit, 'report', 'company_editorial', '正文精编、信息保留与独立审稿',
-                     f'batches={len(completed)}/{len(jobs)}, passed_batches={sum(b.get("accepted") is True for _,b in completed)}, '
-                     f'failed_batches={sum(b.get("accepted") is not True for _,b in completed)}', status='running')
+        pending=set(futures)
+        while pending:
+            done,_=wait(pending,timeout=.05,return_when=FIRST_COMPLETED)
+            # Keep SQLAlchemy work in the caller thread and publish pending
+            # drafts before final receipts for the same input.
+            while True:
+                try:receipt=progress.get_nowait()
+                except Empty:break
+                if receipt_callback:receipt_callback(receipt)
+            for future in sorted(done,key=futures.get):
+                pending.remove(future)
+                batch=future.result();completed.append((futures[future],batch))
+                if receipt_callback:receipt_callback(batch)
+                if emit:
+                    emit(trace_emit, 'report', 'company_editorial', '正文精编、信息保留与独立审稿',
+                         f'batches={len(completed)}/{len(jobs)}, passed_batches={sum(b.get("accepted") is True for _,b in completed)}, '
+                         f'failed_batches={sum(b.get("accepted") is not True for _,b in completed)}', status='running')
     batches=[batch for _,batch in sorted(completed,key=lambda item:item[0])]
     findings = [f for b in batches if b['accepted'] for f in b['findings']]
     mapped = {i for f in findings for i in f['information_ids']}
@@ -1437,14 +1566,27 @@ def build_editorial_package(usage, outline, target, invoke, *, previous=None, wo
 
 
 def digest_groups(package):
+    reviewed=defaultdict(list)
+    for batch in package.get('batches',[]):
+        if not batch.get('accepted') or batch.get('review_mode')!='company-core-semantic-v1':continue
+        audit=batch.get('semantic_review',{})
+        for item in audit.get('paragraphs',[])+audit.get('critical_checks',[]):
+            if item.get('status')!='block':reviewed[item['paragraph_id']].extend(item['source_ids'])
     return [{'group_id': f['finding_id'], 'chapter': f['chapter'], 'aspect': f['aspect'],
-             'summary': f['text'] + refs(f), 'statement_ids': f['statement_ids'],
+             'information_ids':f['information_ids'],
+             **({'content_role':'chapter_summary'} if f.get('content_role')=='chapter_summary' else {}),
+             **({'content_role':'history_timeline','timeline_data':deepcopy(f['timeline_data'])} if f.get('content_role')=='history_timeline' else {}),
+             **({'review_source_ids':list(dict.fromkeys(reviewed[f['finding_id']]))} if reviewed[f['finding_id']] else {}),
+             'summary': f['text'] + ('\n\n' if '\n' in f['text'] else '') + refs(f), 'statement_ids': f['statement_ids'],
              'evidence_ids': f['evidence_ids'],
              'verification': {'status': 'supported', 'method': VERSION}} for f in package.get('findings', [])]
 
 
 def package_errors(package,records,target):
     """Revalidate receipts on restore; a green diagnostic is not evidence."""
+    if package.get('review_mode')=='company-core-semantic-v1':
+        from .company_semantic_review import package_errors as semantic_errors
+        return semantic_errors(package,records,target)
     lookup={r['information_id']:r for r in records};errors=[];covered=[];flattened=[]
     policy=editorial_policy_fingerprint()
     if package.get('policy_sha256')!=policy:errors.append('editorial_review_policy_changed')
@@ -1473,6 +1615,20 @@ def apply_narrative_uses(usage, editorial):
     mapping = defaultdict(list)
     for batch in editorial.get('batches', []):
         if not batch.get('accepted'): continue
+        if batch.get('review_mode')=='company-core-semantic-v1':
+            by_id={f['finding_id']:f for f in batch['findings']}
+            for item in batch['semantic_review']['sources']:
+                for pid in item['paragraph_ids']:
+                    f=by_id[pid]
+                    mapping[item['information_id']].append({'surface':'chapter_narrative','chapter':f['chapter'],
+                        'aspect':f['aspect'],'finding_id':pid,'content_mode':'core_fact_semantic_review','reason':item['reason']})
+            for item in batch['semantic_review'].get('critical_checks',[]):
+                f=by_id[item['paragraph_id']]
+                for iid in item['source_ids']:
+                    if not any(u['finding_id']==f['finding_id'] for u in mapping[iid]):
+                        mapping[iid].append({'surface':'chapter_narrative','chapter':f['chapter'],'aspect':f['aspect'],
+                            'finding_id':f['finding_id'],'content_mode':'core_fact_semantic_review','reason':item['evidence_check']})
+            continue
         by_local = {f.get('local_finding_id', f['finding_id']): f for f in batch['findings']}
         for p in batch.get('placements',[]):
             if p['destination']!='main':mapping[p['information_id']].append({'surface':'chapter_'+p['destination'],'chapter':batch['chapter'],'reason':p['reason'],'content_mode':'independently_reviewed_placement'})
@@ -1563,7 +1719,7 @@ def bind_document_issues(issues,job,units):
     return bound,pending
 
 
-def document_review(project, sections, editorial, invoke, trace_emit=None, previous=None, receipt_callback=None):
+def document_review(project, sections, editorial, invoke, trace_emit=None, previous=None, receipt_callback=None, *, plan_only=False):
     """Independent cross-chapter review of the actual reader's text, never counts."""
     target = str(project.target_name); substantive = narrative_sections(sections)
     source = {'review_contract':'chapter-review-v5-targeted-paragraphs', 'policy_sha256':editorial_policy_fingerprint(),
@@ -1579,26 +1735,37 @@ def document_review(project, sections, editorial, invoke, trace_emit=None, previ
     prior = {r.get('input_sha256'): r for r in (previous or {}).get('receipts', []) if r.get('response', {}).get('status') == 'pass'}
     def check(item):
         kind,job=item
+        from .company_editorial_context import cited_reader_rows, make_evidence_context
+        usage_rows=(getattr(project,'company_information_usage_package',{}) or {}).get('records',[])
+        cited_reader_review=getattr(project,'company_cited_reader_review',False)
         units=[{k:f[k] for k in ('finding_id','chapter','text','information_ids')} for f in editorial.get('findings',[])
             if str(f['chapter']) in job and f['text'] in job[str(f['chapter'])]]
         for number,text in job.items():
             for block in re.split(r'\n\s*\n',text):
                 block=re.sub(r'^(?:\s*#{1,6}[^\n]*(?:\n|$))+','',block).strip()
-                if not block or any(f['text'] in block for f in units):continue
+                if not block:continue
+                exact_match=any(f['text'] in block and (
+                    not cited_reader_review or not re.sub(r'\[(?:E|I)-[\w-]+\]|\s+','',block.replace(f['text'],'',1)))
+                    for f in units)
+                if exact_match:continue
                 units.append({'finding_id':'A-'+fingerprint([number,block])[:16],'chapter':int(number),
-                    'text':block,'information_ids':[]})
-        from .company_editorial_context import make_evidence_context
+                    'text':block,'information_ids':[row['information_id'] for row in cited_reader_rows(block,number,usage_rows)]
+                        if cited_reader_review else []})
         information_ids={i for unit in units for i in unit['information_ids']}
-        native_rows=[r for r in (getattr(project,'company_information_usage_package',{}) or {}).get('records',[])
-                     if r['information_id'] in information_ids]
+        native_rows=[r for r in usage_rows if r['information_id'] in information_ids]
         evidence_context=make_evidence_context(native_rows,getattr(project,'sources',[]))
+        original_pages=getattr(project,'company_reader_original_pages',[])
+        if original_pages:
+            evidence_context['cited_original_pages']=original_pages
+            evidence_context['cited_original_pages_rule']='按原件物理页或所取得网页正文定位核对。摘录是候选证据，未提供内容不可用于推断。'
         summary_cards=(getattr(project,'company_summary_package',{}) or {}).get('facts',[]) if kind=='summary_support' else []
         input_hash = fingerprint({'version': VERSION, 'kind':kind, 'source': {k:v for k,v in source.items() if k != 'sections'},
                                   'sections': job,'summary_cards':summary_cards,'evidence_context':evidence_context})
         if input_hash in prior:
             return {**prior[input_hash], 'reused': True}, []
-        prompt = ('独立检查下列实际交付章节的成稿质量，不以字数、引用数量或材料条数代替验收。'
-            '本轮每条事实与原文的支持、单位、日期、主体和状态已另做双向语义审稿与回执复验。'
+        prompt = ('独立检查下列实际交付章节的成稿质量，不以字数、引用数量或材料条数代替验收。'+
+            ('按units的information_ids核对新增或改写句。对应原文是待复核材料，须判断其能否支持主体、时期、金额和边界。'
+             if cited_reader_review else '本轮每条事实与原文的支持、单位、日期、主体和状态已另做双向语义审稿与回执复验。')+
             '本轮同时提供source_identities作为来源身份核对，不是新增公司事实：正文自称的文类必须与实际来源相符；会议材料不能冒称年报，摘要不能冒称全文，不能把二手转述冒充独立取得原件。'
             '当前只提供一个章节或其片段，不附其他章节或摘要；摘要支持另做完整事实卡审稿，不以当前未提供摘要判缺失或矛盾。'
             '当前任务是核查该章节内部的成稿质量、分析有无空话堆砌、建议是否可执行。'
@@ -1634,10 +1801,13 @@ def document_review(project, sections, editorial, invoke, trace_emit=None, previ
                 '输出JSON {status:"pass/fail",issues:[{chapter:1,quote:"摘要中的精确原句",message}],notes:[]}。'
                 '无issues则pass，有issues则fail。材料：\n'+json.dumps({'target':target,'intake':source['intake'],
                     'summary':job['1'],'complete_summary_cards':summary_cards,
+                    **({'cited_original_pages':original_pages} if original_pages else {}),
                     'advisory_observations_not_verdicts':summary_observations(job['1'],{'facts':summary_cards})},ensure_ascii=False))
+        role='公司交付摘要语义审稿' if kind=='summary_support' else '公司交付全文审稿'
+        if plan_only:
+            return {'request': (role,prompt)}, []
         attempts=[];valid_issues=[];pending_issues=[]
         try:
-            role='公司交付摘要语义审稿' if kind=='summary_support' else '公司交付全文审稿'
             for attempt in range(2):
                 try:
                     answer=parse_json_response(invoke(role if attempt==0 else role+'格式定位修复',prompt,trace_emit))
@@ -1670,6 +1840,9 @@ def document_review(project, sections, editorial, invoke, trace_emit=None, previ
         except CompanyFlowLimit:raise
         except Exception as exc:
             return {'kind':kind,'chapters': list(job), 'error': type(exc).__name__, 'input_sha256': input_hash,'attempts':attempts,'pending_locators':pending_issues,'transport_error':failure_diagnostic(exc,stage='document_review')}, valid_issues+[{'chapter': None, 'message': 'document_review_failed:' + type(exc).__name__,'pending_locators':pending_issues}]
+    if plan_only:
+        planned=[check(item)[0] for item in jobs]
+        return [receipt['request'] for receipt in planned if 'request' in receipt]
     with ThreadPoolExecutor(max_workers=max(1, min(4, int(os.getenv('COMPANY_EDITORIAL_WORKERS', '3'))))) as pool:
         for receipt, found in pool.map(check, jobs):
             receipts.append(receipt); issues.extend(found)

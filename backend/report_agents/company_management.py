@@ -13,11 +13,684 @@ from .company_history import _issuer_hosts
 from .company_text import issuer_anchor, OriginalTextView, match_text
 
 TITLE='核心管理团队风险研判'
-HEADINGS=('管理层履历与岗位配置','任职变动与时间线','产业资源及明确关联关系','管理能力与团队掌控力评估','派系斗争、人事动荡与商业腐败信号','本章待核验事项')
+HEADINGS=('管理层履历与岗位配置','任职变动与时间线','产业资源及明确关联关系','管理能力与团队掌控力评估','派系斗争、人事动荡与商业腐败信号')
 VERSION='company-management-v3-roster-table-boundaries'
 DATE=r'(?:20\d{2}年\d{1,2}月\d{1,2}日|20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})'
 PERSON=r'[\u4e00-\u9fff·]{2,8}'
 ROLE=r'(?:董事长|副董事长|主席|副主席|非独立董事|独立非执行董事|独立董事|执行董事|非执行董事|职工董事|董事|总裁|总经理|副总裁|财务总监|董事会秘书|公司秘书|内部审计负责人|证券事务代表|首席(?:财务|法务|技术|运营|人才|执行|信息|风险|合规|科学)官|CEO|CFO|CTO|COO)'
+
+
+_AUDIT_EFFECTIVENESS_OVERREACH=(
+    '审计师通过复核假设等方式验证，未发现导致保留意见的重大错报，间接支持管理层在财务技术领域的履职有效性，'
+    '但也揭示了其对财务数据生成的实质掌控力及潜在的主观裁量风险。')
+_GOVERNANCE_INFERENCES = {
+    2: (
+        ('未达到80%以上，这一指标排除了因高比例质押导致的极端控制权不稳定情形。',
+         '未达到年报列示的80%门槛。控制权风险仍需结合质押公告及后续变化核对。'),
+    ),
+    4: (
+        ('，表明其内部控制制度在财务报告及相关非财务报告领域的有效性得到了独立验证，佐证了其组织架构与治理机制在实际运行中的规范性与合理性。',
+         '。年报此处列示的是内控审计意见类型。非财务报告内部控制的核查范围和结论应以对应原件为准。'),
+    ),
+    7: (
+        (_AUDIT_EFFECTIVENESS_OVERREACH,
+         '上述为财务报表审计的关键审计事项。管理层履职成效和权限实际执行情况，仍需核对授权、绩效及执行记录。'),
+        ('“解任”作为变动原因，相较于正常的任期届满或辞职，可能暗示了非自愿性的人事变动背景。',
+         '年报以“解任”列示职务变动原因。离任动机需另有直接材料才能判断。'),
+        ('这一事项表明大量激励对象在报告期内离职或未能达到考核标准，侧面反映团队稳定性面临挑战。',
+         '这些数字对应限制性股票回购注销和期权作废。披露未分拆激励对象发生变动的具体情况，岗位离职人数仍待单独核对。'),
+        ('中层/骨干激励对象的大规模流失或考核失败', '部分激励对象的权益变动'),
+        ('此外，股权激励计划的执行情况也反映了人员流动与考核结果的时间线。',
+         '以下为股权激励执行时间线。'),
+        ('这些时间点表明，2024年上半年至下半年期间，公司持续处理因人员离职或绩效未达标导致的激励工具清理工作。',
+         '公告按激励计划列示事项及处理时点，人员离职人数和管理层任职变化需另据人事披露核对。'),
+        ('这一数据证实了截至2024年末，尽管存在前述的高管变动和限制性股票回购注销，但大部分参与员工持股计划的人员仍满足基本归属条件，未出现大规模的整体失效，但具体到个人层面的考核差异导致了部分激励工具的作废或回购。',
+         '披露的是可归属股份数量和占总股本比例，满足归属条件的人数比例仍待核对。'),
+    ),
+}
+_GROUP_PLEDGE_RATIO = re.compile(r'(?P<prefix>控股股东及其一致行动人合计持股[0-9.]+%[，,]'
+                                 r'截至' + DATE + r')质押比例占其持股(?P<ratio>[0-9.]+%)')
+_HOLDER_GROUP_TOTAL = re.compile(
+    r'(?P<total>(?:上述|上列)[二两三四五六七八九十]+家(?:主要)?股东合计持股比例(?:约)?为\d+(?:\.\d+)?%)'
+    r'，(?:显示出较强的控制权集中度|表明控制权高度集中)。')
+_BOARD_VOTE_OVERREACH = re.compile(
+    r'(?P<vote>董事会[^。；\n]{0,90}?(?:全票|一致)(?:审议)?通过[^。；\n]{0,80}?议案)'
+    r'[，,](?:显示|说明|表明)董事会内部高度协同。')
+
+
+def qualify_governance_inferences(section, number):
+    """Limit recurring inferences to what the cited governance records describe."""
+    replacements = _GOVERNANCE_INFERENCES.get(number, ())
+    archive = []
+    blocks = section.split('\n\n')
+    for index, block in enumerate(blocks):
+        if block.lstrip().startswith(('据原文披露', '>', '|', '```')):
+            continue
+        revised = block
+        for original, replacement in replacements:
+            revised = revised.replace(original, replacement)
+        if number == 2:
+            revised = _HOLDER_GROUP_TOTAL.sub(r'\g<total>。一致行动范围及其持股另外按相关披露核对。', revised)
+        if number == 7:
+            revised = _GROUP_PLEDGE_RATIO.sub(r'\g<prefix>累计质押股份占该组股东合计持股的\g<ratio>', revised)
+            revised = _BOARD_VOTE_OVERREACH.sub(r'\g<vote>。长期决策协同情况仍需结合其他会议及执行记录核对。', revised)
+        if revised != block:
+            archive.append(block)
+            blocks[index] = revised
+    return '\n\n'.join(blocks), archive
+
+
+def reference_governance_warnings(section, case_section, target, sources, indexed_ids, *, as_of=''):
+    """Keep the historical warning register in Chapter 9 when its original is verified."""
+    from .company_risk_register import issuer_governance_entries, iso_date, usable
+    from .company_source_review import evidence_id
+
+    listing=re.search(
+        r'(?m)此外，公司历史上曾收到[^\n]*口头警示[^\n]*具体监管事件如下：\n\n'
+        r'(?P<items>(?:\d+[.、] [^\n]*口头警示。\n?)+)',section)
+    blanket='，亦未发现公开披露的重大负面治理事件。'
+    if not (listing or blanket in section) or '口头警示' not in case_section:
+        return section,[]
+    common=set(cited_evidence_ids(section)) & set(cited_evidence_ids(case_section)) & indexed_ids
+    originals=[source for source in sources if evidence_id(source) in common and usable(source)
+               and '监管措施' in str(get(source,'title') or '') and '整改情况' in str(get(source,'title') or '')]
+    case_dates=set(re.findall(r'(?m)^\|\s*(20\d{2}-\d{2}-\d{2})\s*\|[^\n]*口头警示',case_section))
+    listing_dates={iso_date(value) for value in re.findall(DATE,listing['items'])} if listing else set()
+    for entry in issuer_governance_entries(target,originals,as_of):
+        if entry['kind']!='issuer_oral_warning':
+            continue
+        dates=set(re.findall(r'20\d{2}-\d{2}-\d{2}',entry['fact_record']['fact']))
+        if not dates or not dates<=case_dates or (listing and dates!=listing_dates):
+            continue
+        sid,=entry['evidence_ids']
+        note=f'历史交易所口头警示的事由及公司所述整改见第9章。[{sid}]'
+        archive=[]
+        if listing:
+            paragraph_start=section.rfind('\n\n',0,listing.start())
+            start=paragraph_start+2 if paragraph_start>=0 else 0
+            archive.append(section[start:listing.end()].strip())
+            section=section[:listing.start()]+note+'\n'+section[listing.end():]
+        blocks=section.split('\n\n')
+        for index,block in enumerate(blocks):
+            if blanket in block and not block.lstrip().startswith(('据原文披露','>','|','```')):
+                archive.append(block)
+                blocks[index]=block.replace(blanket,'。' if listing else '。相关历史监管记录见第9章。')
+        return '\n\n'.join(blocks),archive
+    return section,[]
+
+
+def verified_governance_warning_relocation(
+        section, case_section, target, sources, indexed_ids, finding, archive, *, as_of=''):
+    """Replay only the historical event relocation from the accepted text."""
+    from .company_reader_format import reader_text
+    from .company_risk_register import iso_date
+
+    if not archive or '具体监管事件如下：' not in finding['text']:
+        return False
+    original=reader_text(finding['text']).rstrip()+'\n\n'+refs(finding)
+    revised,removed=reference_governance_warnings(original,case_section,target,sources,indexed_ids,as_of=as_of)
+    if len(removed)!=1 or compact(removed[0]) not in archive or compact(revised) not in compact(section):
+        return False
+    events=re.findall(r'(?m)^\d+[.、] ([^\n]*口头警示。)$',removed[0])
+    if not events:
+        return False
+    case_lines=case_section.splitlines()
+    for event in events:
+        dates=re.findall(DATE,event)
+        day=iso_date(dates[-1]) if dates else None
+        if not day:
+            return False
+        rows=re.findall(rf'(?m)^\|\s*{re.escape(day)}\s*\|[^\n]*口头警示[^\n]*',case_section)
+        details=re.split(r'\*\*[：:]|[，。；]',event)
+        phrases={part[i:i+8] for part in details if len(part)>=8
+                 for i in range(0,len(part)-7,4) if re.fullmatch(r'[\u3400-\u9fff]{8}',part[i:i+8])
+                 and not any(term in part[i:i+8] for term in ('证券交易所','予以口头警示','对公司及'))}
+        if not any(any(phrase in compact(row) for phrase in phrases) for row in rows):
+            return False
+        dated_details=''.join(line for line in case_lines if
+                              day in {iso_date(value) for value in re.findall(DATE,line)})
+        if any(value not in compact(dated_details) for value in re.findall(r'\d+(?:\.\d+)?%',event)):
+            return False
+    return True
+
+
+_SHAREHOLDER_TERM_IN_PROSE = re.compile(
+    rf'(?P<firm>[\u4e00-\u9fff（）]{{2,45}}有限公司)任'
+    rf'(?P<role>执行董事|董事长|董事)（任期(?:均)?至(?P<date>{DATE})）'
+)
+
+
+def align_shareholder_appointment_periods(section, sources, target, indexed_ids):
+    """Correct start dates mistaken for end dates using the issuer's appointment table."""
+    from .company_source_review import evidence_id
+
+    lines = section.splitlines(keepends=True)
+    yearly = [(i, re.search(r'根据《?[^》\n]{2,70}?(20\d{2})年年度报告', line))
+              for i, line in enumerate(lines) if _SHAREHOLDER_TERM_IN_PROSE.search(line)]
+    leads = [(i, match[1]) for i, match in yearly if match]
+    if len(leads) != 1:
+        return section, []
+    lead, year = leads[0]
+
+    originals = {}
+    for source in sources:
+        sid = evidence_id(source)
+        if sid not in indexed_ids or source_body(source)[1] == 'discovery_summary':
+            continue
+        pages = document_pages(source)
+        cover = compact(pages[0]['text']) if pages and pages[0]['page'] == 1 else ''
+        if compact(target) not in cover or f'{year}年年度报告' not in cover:
+            continue
+        for page in pages:
+            text = compact(page['text'])
+            header = re.search(r'在股东单位担任的职务任期起始日期任期终止日期', text)
+            if not header:
+                continue
+            shareholder, delimiter, other = text[header.end():].partition('在其他单位任职情况')
+            if delimiter:
+                key = (page['page'], shareholder, other)
+                host = urlparse(str(get(source, 'url') or '')).hostname
+                originals.setdefault(key, []).append((host != 'static.cninfo.com.cn', sid))
+    if len(originals) != 1:
+        return section, []
+    (page, shareholder, other), locators = next(iter(originals.items()))
+    _, sid = min(locators)
+
+    archived = []
+    following = next((j for j in range(lead + 1, len(lines)) if lines[j].strip()), None)
+    affected = [lead]
+    if following is not None and _SHAREHOLDER_TERM_IN_PROSE.search(lines[following]):
+        affected.append(following)
+    for i in affected:
+        line = lines[i]
+        main = re.search(r'创始人兼董事长(?P<name>'+PERSON+r'?)在', line)
+        others = re.search(r'联合创始人(?P<first>'+PERSON+r'?)与(?P<second>'+PERSON+r'?)同样', line)
+        people = main.groups() if main else others.groups() if others else ()
+        if not people:
+            continue
+        dates = []
+
+        def correct_term(match):
+            firm = re.sub(r'^(?:并)?在', '', match['firm'])
+            position, person = max((line.rfind(name, 0, match.start()), name) for name in people)
+            if position < 0:
+                return match[0]
+            date_open = re.escape(compact(match['date']))
+            period = re.compile(
+                re.escape(compact(person + firm))+r'(?:法定代表人、)?'+re.escape(match['role'])
+                +r'(?:、经理)?(?P<start>'+date_open+r')(?P<end>'+DATE+r')')
+            matches = {(iso(raw['start']), iso(raw['end'])) for raw in period.finditer(shareholder)}
+            if len(matches) != 1:
+                return match[0]
+            start, end = matches.pop()
+            if not (start and end and start < end):
+                return match[0]
+            dates.append((start, end))
+            return match[0][:match[0].rfind('（')] + f'（表列任期 {start} 至 {end}）'
+
+        updated = _SHAREHOLDER_TERM_IN_PROSE.sub(correct_term, line)
+        if not dates:
+            continue
+        phrase = re.search(r'以及(?P<org>[^，。；、\n]{2,45}股份有限公司)董事长(?:等)?职务', updated)
+        if phrase and main:
+            prefix = re.escape(compact(main['name'] + phrase['org']))
+            if re.search(prefix+r'董事'+DATE, other) and not re.search(prefix+r'董事长'+DATE, other):
+                updated = updated[:phrase.start()]+phrase[0].replace('董事长','董事',1)+updated[phrase.end():]
+        # This annual-report paragraph retains its detail; attach the exact
+        # appointment-table locator for the corrected claims.
+        text = updated.rstrip('\r\n')
+        if f'[{sid}]' not in text:
+            text += f'任职表见{year}年年报 PDF 第 {page} 页。[{sid}]'
+        else:
+            text += f'股东单位任期见年报 PDF 第 {page} 页。[{sid}]'
+        lines[i] = text + updated[len(updated.rstrip('\r\n')):]
+        archived.append(line.rstrip('\r\n'))
+    return ''.join(lines), archived
+
+
+def replayed_shareholder_appointment_lines(section, archived, sources, target, indexed_ids):
+    """Check that the edited prose is the exact original-backed projection."""
+    updates = {}
+    for before in dict.fromkeys(archived):
+        term = _SHAREHOLDER_TERM_IN_PROSE.search(before)
+        if not term or '\n' in before:
+            continue
+        prefix = before[:term.start('date')].rsplit('（', 1)[0]
+        active = [line for line in section.splitlines() if line.startswith(prefix+'（表列任期 ')]
+        if len(active) == 1:
+            updates[before] = active[0]
+    if not updates or len(set(updates.values())) != len(updates):
+        return {}
+    restored = section
+    for before, after in updates.items():
+        restored = restored.replace(after, before, 1)
+    projected, previous = align_shareholder_appointment_periods(restored,sources,target,indexed_ids)
+    return updates if projected == section and set(previous) == set(updates) else {}
+
+
+def align_management_roster_scope(section, sources, target, indexed_ids):
+    """Separate changes to the disclosed executive roster from actual internal departures."""
+    from .company_source_review import evidence_id
+
+    names = rf'{PERSON}(?:、{PERSON})+'
+    change = re.compile(rf'(?P<names>{names})不再担任公司高级管理人员[，,。]其公司内部职务保持不变')
+    overreach = re.compile(
+        rf'(?P<names>{names})(?:[三四五六七八九十]人因高管定义调整不再担任高级副总裁职务'
+        rf'|等多名高级副总裁因[“"]高管定义调整[”"]离任)')
+    if not overreach.search(section):
+        return section, []
+    hosts = _issuer_hosts(sources,target)
+    events = defaultdict(set)
+    for source in sources:
+        sid = evidence_id(source)
+        title = compact(get(source,'title') or '')
+        if (sid not in indexed_ids or not re.fullmatch(re.escape(compact(target))+r'20\d{2}年年度报告', title)
+                or not issuer(source,target,hosts) or source_body(source)[1]=='discovery_summary'):
+            continue
+        for page in document_pages(source):
+            raw = compact(page['text'])
+            for event in change.finditer(raw):
+                events[frozenset(event['names'].split('、'))].add((page['page'],sid))
+    blocks = section.split('\n\n')
+    archive = []
+    for index,block in enumerate(blocks):
+        if block.lstrip().startswith(('#','|','>','据原文披露')):
+            continue
+        match = overreach.search(block)
+        if not match:
+            continue
+        proofs = events.get(frozenset(match['names'].split('、')),set())
+        cited = set(cited_evidence_ids(block))
+        proofs = {proof for proof in proofs if proof[1] in cited}
+        if len(proofs) != 1:
+            continue
+        page,sid = proofs.pop()
+        revised = overreach.sub(
+            f'{match["names"]}退出披露的高级管理人员名单，公司称其内部职务保持不变（年报 PDF 第 {page} 页）[{sid}]',
+            block,count=1,
+        )
+        revised = revised.replace('尽管存在频繁的高管更替，但年报明确说明','年报另说明')
+        revised = revised.replace(
+            '上述变动虽反映组织架构优化意图，但短期内多位高管集中离任可能带来管理连续性挑战，需关注新任总裁王文京回归后的整合能力。',
+            '管理连续性应结合总裁交接和实际职责变化判断。名单调整本身无法说明员工离职或团队流失。')
+        archive.append(block)
+        blocks[index] = revised
+    return '\n\n'.join(blocks),archive
+
+
+def align_control_holder_date_label(section, target, sources, indexed_ids):
+    """Keep the native shareholding snapshot date separate from publication."""
+    from .company_diligence import exchange, issuer_heading
+    from .company_source_review import evidence_id
+
+    row = re.compile(r'(?m)^\|\s*\*{0,2}控股股东\*{0,2}\s*\|\s*(?P<holder>[^|<]+)'
+                     r'<br>持股[：:]\s*(?P<shares>[\d,]+)股\s*[(（](?P<rate>\d+(?:\.\d+)?)%[)）][^|\n]*'
+                     r'\|\s*截至(?P<cutoff>20\d{2}年\d{1,2}月\d{1,2}日)（公告披露日）[^|\n]*'
+                     r'\|[^|\n]*\|[^\S\n]*$')
+    if not row.search(section):
+        return section, []
+    originals = []
+    cited = set(cited_evidence_ids(section))
+    for source in sources:
+        sid = evidence_id(source)
+        if sid not in indexed_ids or not exchange(source) or source_body(source)[1]=='discovery_summary':
+            continue
+        pages = document_pages(source)
+        if issuer_heading(pages, target):
+            address = str(get(source, 'url') or '')
+            url = address.removeprefix('http:').removeprefix('https:')
+            originals.extend((sid, url or sid, page['page'], compact(page['text']), address.startswith('https:'))
+                             for page in pages)
+
+    archived = []
+
+    def correct(match):
+        holder = compact(match['holder'])
+        declared = re.compile(r'截至'+match['cutoff']+r'[，,][^。]{1,160}一致行动人[^。]{0,180}持有本公司股份')
+        position = re.compile(re.escape(holder+match['shares']+match['rate']))
+        proofs = {}
+        for sid, url, page, text, secure in originals:
+            if declared.search(text) and position.search(text):
+                proofs.setdefault((url, page), set()).add((sid not in cited, not secure, sid))
+        if len(proofs) != 1:
+            return match[0]
+        (_, page), candidates = proofs.popitem()
+        _, _, sid = min(candidates)
+        archived.append(match[0])
+        revised = match[0].replace('（公告披露日）', '（持股数据时点）', 1)
+        return revised.rstrip().removesuffix('|').rstrip()+f'<br>持股数据见公告 PDF 第 {page} 页。[{sid}] |'
+
+    return row.sub(correct, section), archived
+
+
+def align_control_holder_snapshot(section, target, sources, indexed_ids, *, as_of=''):
+    """Use one dated issuer table for the controlling shareholder and its concert group."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from .company_research_completeness import issuer_concert_edges
+    from .company_source_review import evidence_id
+
+    table = re.search(
+        r'(?m)^\| 主体名称 \| 角色/关系 \| 持股数量\s*\(股\) \| 占总股本比例\s*\(%\) \| 数据截止日 \|\n'
+        r'(?:\|[^\n]+\|(?:\n|$))+', section,
+    )
+    if not table:
+        return section, []
+    old_table = table[0].rstrip('\n')
+    rows = [line.strip('|').split('|') for line in old_table.splitlines()[2:]]
+    parties = {row[0].strip(): row[1].strip() for row in rows if len(row)==5 and row[1].strip() in {'控股股东','一致行动人'}}
+    owners = [name for name, role in parties.items() if role=='控股股东']
+    if len(owners)!=1 or len(parties)<2 or len({row[-1].strip() for row in rows})<2:
+        return section, []
+    owner = owners[0]
+    originals = [source for source in sources if evidence_id(source) in indexed_ids]
+    project = SimpleNamespace(target_name=target, sources=originals, company_research_intake={'as_of_date': as_of})
+    control = {'edges': [{'source': name, 'target': target} for name in parties]}
+    edges = issuer_concert_edges(project, control, lambda url, title: evidence_id({'url': url, 'title': title}))
+    if not edges or {edge['source'] for edge in edges}!={owner} or {edge['target'] for edge in edges}!=set(parties)-{owner}:
+        return section, []
+    sid = edges[0]['evidence_ids'][0]
+    at = edges[0]['period'].removeprefix('截至')
+    year, month, day = map(int, at.split('-'))
+    date_text = f'{year}年{month}月{day}日'
+    share = r'\d+(?:,\d{3})*'
+    rate = r'\d+(?:\.\d+)?'
+    record = rf'\s+({share})\s+({rate})\s+({share})\s+({share})\s+({rate})\s+({rate})(?=\s|$)'
+    snapshots = {}
+    for source in originals:
+        if evidence_id(source)!=sid:
+            continue
+        for page in document_pages(source):
+            raw = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])','',page['text'])
+            flat = re.sub(r'\s+','',raw)
+            if not all(token in flat for token in (f'截至{date_text}', '本次解除质押后累计质押数量', '占公司总股本比例')):
+                continue
+            found = [re.findall(re.escape(name)+record,raw) for name in (*parties,'合计')]
+            if any(len(values)!=1 for values in found):
+                continue
+            values = tuple(row[0] for row in found)
+            total = values[-1]
+            if not all(sum(int(row[col].replace(',','')) for row in values[:-1])==int(total[col].replace(',',''))
+                       for col in (0,3)):
+                continue
+            if abs(sum(Decimal(row[1]) for row in values[:-1])-Decimal(total[1]))>Decimal('.01')*len(parties):
+                continue
+            if any(not int(row[0].replace(',','')) or
+                   abs(Decimal(row[3].replace(',',''))*100 / Decimal(row[0].replace(',',''))-Decimal(row[4]))>Decimal('.01')
+                   for row in values):
+                continue
+            snapshots[values] = min(page['page'], snapshots.get(values,page['page']))
+    if len(snapshots)!=1:
+        return section, []
+    values, page = snapshots.popitem()
+    total = values[-1]
+    citation = f'（公告 PDF 第 {page} 页）。[{sid}]'
+    new_table = '\n'.join(_table(
+        ['主体名称','角色','持股数量（股）','占总股本','累计质押（股）','占各自持股'],
+        [[name, parties[name], row[0], row[1]+'%', row[3], row[4]+'%'] for name,row in zip(parties,values)]
+        + [['合计','控股股东及一致行动人',total[0],total[1]+'%',total[3],total[4]+'%']],
+    ))
+    result = section.replace(old_table, f'**截至{date_text}的持股和质押**\n\n'+new_table+'\n\n数据来自同一份解除质押公告'+citation,1)
+    archived = [old_table]
+    narrative = re.search(r'(?m)^截至[^\n]+?及[^\n]+?年末相关披露时点，[^\n]+?作为一致行动人[^\n]+$',result)
+    if narrative and all(value in narrative[0] for value in (owner,total[0],total[1]+'%')):
+        result = result[:narrative.start()]+(
+            f'截至{date_text}，{owner}与公告列明的一致行动人合计持股{total[0]}股，占总股本{total[1]}%'
+            +citation+'各股东持股及解除质押后的累计质押见本节表格。'
+        )+result[narrative.end():]
+        archived.append(narrative[0])
+    risk = re.search(r'(?m)^(\*\*六、风险信号：股权质押与控制权稳定性\*\*\n)([^\n]+)',result)
+    if risk and '累计质押数量' in risk[2]:
+        latest = (f'截至{date_text}，控股股东及一致行动人累计质押{total[3]}股，'
+                  f'占该组股东合计持股的{total[4]}%，占公司总股本的{total[5]}%'+citation)
+        result=result[:risk.start(2)]+latest+'\n\n**历史对照。** '+result[risk.start(2):]
+    return result, archived
+
+
+def grant_event_reference(chapter4, sources, target):
+    """Authorize a shortcut only for events already covered by Chapter 4 and its filing."""
+    from .company_source_review import evidence_id
+
+    match=re.search(r'(?ms)^### 内部激励\n(?P<body>.*?)(?=^### |\Z)',chapter4)
+    if not match:
+        return None
+    body=compact(match['body']).replace(',','').replace('，','')
+    citations=cited_evidence_ids(match['body'])
+    if not citations:
+        return None
+    events={
+        'options':r'(\d+)人[^。；]{0,155}?(\d{6,})份',
+        'shares':r'(\d+)(?:名激励对象|人)[^。]{0,155}?回购注销[^。]{0,50}?(\d{6,})股',
+        'waiver':r'(\d+)人放弃[^。；]{0,55}?(\d{3,})份',
+    }
+    anchors={kind:list(re.finditer(pattern,body)) for kind,pattern in events.items()}
+    hosts=_issuer_hosts(sources,target)
+    for source in sources:
+        sid=evidence_id(source)
+        if sid not in citations or not issuer(source,target,hosts):
+            continue
+        for page in document_pages(source):
+            text=compact(page['text']).replace(',','').replace('，','')
+            if not all(token in text for token in ('业绩考核不达标','股票期权','限制性股票','放弃第')):
+                continue
+            common={kind:{m.groups() for m in matches} &
+                    {m.groups() for m in re.finditer(events[kind],text)} for kind,matches in anchors.items()}
+            if all(len(matches)==1 for matches in common.values()):
+                dates=set(re.findall(DATE,body)) & set(re.findall(DATE,text))
+                return sid,page['page'],{kind:next(iter(matches)) for kind,matches in common.items()},dates
+    return None
+
+
+def reference_grant_events(section, reference):
+    """Shorten the employee-reputation account of identical grant events."""
+    if not reference:
+        return section,[]
+    sid,page,events,dates=reference
+    match=re.search(r'(?ms)^### 员工评价\n\n(?P<body>.*?)(?=^### |\Z)',section)
+    if not match:
+        return section,[]
+    body=match['body']
+    paragraphs=body.split('\n\n')
+    def has_facts(block, kind):
+        plain=compact(block).replace(',','').replace('，','')
+        return all(re.search(r'(?<!\d)'+re.escape(value)+r'(?!\d)',plain) for value in events[kind])
+    for index,(options,shares) in enumerate(zip(paragraphs,paragraphs[1:])):
+        if not (options.startswith('1. **股票期权作废') and shares.startswith('2. **限制性股票回购注销')):
+            continue
+        if not (has_facts(options,'options') and has_facts(shares,'shares') and has_facts(shares,'waiver')):
+            continue
+        declared=set(re.findall(DATE,options+'\n'+shares))
+        if not declared or not declared<=dates:
+            continue
+        associated=cited_evidence_ids('\n\n'.join(paragraphs[index:index+7]))
+        if sid not in associated or set(cited_evidence_ids(options+'\n'+shares))-{sid}:
+            continue
+        paragraphs[index:index+2]=[
+            f'股票期权作废和限制性股票回购注销的日期、人数和数量见第4章“内部激励”'
+            f'（年度报告 PDF 第 {page} 页）。[{sid}]']
+        for pos,label in ((index+1,'3. **员工持股计划'),(index+2,'4. **高管考评')):
+            if pos<len(paragraphs) and paragraphs[pos].startswith(label):
+                paragraphs[pos]=paragraphs[pos][3:]
+        return section[:match.start('body')]+'\n\n'.join(paragraphs)+section[match.end('body'):],[options,shares]
+    return section,[]
+
+
+_VESTING_RESULT = (
+    r'(可以|可)归属的股份数量为(?P<shares>[\d,]+)股，占公司当前总股本的(?P<ratio>[\d.]+)%'
+)
+_FIRST_VESTING = re.compile(
+    r'(?m)^3\. \*\*员工持股计划归属\*\*：公司(?P<plan>20\d{2})年度员工持股计划'
+    r'第一个锁定期于(?P<day>'+DATE+r')届满。'
+    r'根据公司层面、经营单元层面及个人层面的绩效考核情况，第一个考核期'
+    +_VESTING_RESULT+r'。(?P<cite>\[E-[0-9A-F]{12}\])?$'
+)
+_RECONCILED_FIRST_VESTING = re.compile(
+    r'(?m)^(?P<plan>20\d{2})年度员工持股计划第一个锁定期于(?P<day>'+DATE+r')届满。'
+    r'公告确认[\d,]+人可归属(?P<shares>[\d,]+)股，占当时公司总股本的(?P<ratio>[\d.]+)%'
+    r'（届满公告 PDF 第 \d+ 页）。\[E-[0-9A-F]{12}\]'
+)
+
+
+def first_vesting_reference(section, target, sources, indexed_ids):
+    """Resolve the exact first vesting event retained under internal incentives."""
+    from .company_source_review import evidence_id
+
+    internal = re.search(r'(?ms)^### 内部激励\n.*?(?=^### |\Z)', section)
+    anchor = _FIRST_VESTING.search(internal[0]) if internal else None
+    cite=None
+    if anchor:
+        cite=anchor['cite']
+    elif internal:
+        results=list(_RECONCILED_FIRST_VESTING.finditer(section))
+        if len(results)==1 and (
+            f'第一个考核期确认的可归属数量为{results[0]["shares"]}股' in internal[0]
+        ):
+            anchor=results[0]
+    if not anchor:
+        return None
+    event = {name: anchor[name] for name in ('plan', 'day', 'shares', 'ratio')}
+    if not anchor['day'].endswith('日'):
+        return None
+    hosts = _issuer_hosts(sources, target)
+    witnesses = set()
+    for source in sources:
+        sid = evidence_id(source)
+        if (sid not in indexed_ids or cite not in (None, f'[{sid}]')
+                or not issuer(source, target, hosts)):
+            continue
+        for page in document_pages(source):
+            text = compact(page['text'])
+            disclosed = re.search(
+                rf"{event['plan']}年度?员工持股计划第一个锁定期(?:已)?于{event['day']}届满[^。]{{0,200}}?"
+                r'第一个考核期'+_VESTING_RESULT+r'。', text,
+            )
+            if disclosed and all(disclosed[key] == event[key] for key in ('shares', 'ratio')):
+                witnesses.add((sid, page['page']))
+    if len(witnesses) != 1:
+        return None
+    sid, page = witnesses.pop()
+    return event, sid, page
+
+
+def project_first_vesting(section, number, reference):
+    """Keep the detail in Chapter 4 and the event date in Chapter 7."""
+    if not reference:
+        return section, []
+    event, sid, page = reference
+    citation = f'（年报 PDF 第 {page} 页）。[{sid}]'
+    if number == 4:
+        anchor = _FIRST_VESTING.search(section)
+        if not anchor or anchor['cite']:
+            return section, []
+        locator = '\n\n员工持股计划归属来源'+citation
+        if section.startswith(locator, anchor.end()):
+            return section, []
+        return section[:anchor.end()] + locator + section[anchor.end():], []
+    plan, day, shares, ratio = (re.escape(event[key]) for key in ('plan', 'day', 'shares', 'ratio'))
+    result = rf'可以归属的股份数量为{shares}股，占公司当前总股本的{ratio}%'
+    if number == 5:
+        claim = (
+            rf'(?m)^\*\*员工持股计划归属情况\*\*：{plan}年度员工持股计划第一个锁定期于{day}届满。'
+            r'根据公司层面、经营单元层面及个人层面的绩效考核结果，该考核期'+result+r'。$'
+        )
+        replacement = '**员工持股计划归属情况**：考核和归属结果见第4章“内部激励”'+citation
+        recap = re.search(
+            rf'(?m)^(\*[ \t]+\*\*激励调整[：:]\*\*[^\n]*?)'
+            rf'{plan}年度员工持股计划第一个锁定期届满，经考核可归属股份数量为 '
+            rf'\*\*{shares}股\*\*，占总股本 \*\*{ratio}%\*\*。$', section,
+        )
+        if recap:
+            section = (section[:recap.start()] + recap[1] + '持股归属结果见第4章“内部激励”'
+                       + citation + section[recap.end():])
+        archives = [recap[0]] if recap else []
+    else:
+        claim = (
+            rf'(?m)^在员工持股计划方面，{day}是关键时间节点。公司{plan}年度员工持股计划的第一个锁定期于当日届满。'
+            rf'根据{plan}年度公司层面、经营单元层面及个人层面的绩效考核情况，该计划第一个考核期'
+            +result+r'。披露的是可归属股份数量和占总股本比例，满足归属条件的人数比例仍待核对。$'
+        )
+        replacement = (f"**{event['day']}**，{event['plan']}年度员工持股计划第一个锁定期届满。"
+                       '考核和归属结果见第4章“内部激励”'+citation+'满足归属条件的人数比例仍待核对。')
+        archives = []
+    match = re.search(claim, section)
+    if not match:
+        return section, archives
+    return section[:match.start()] + replacement + section[match.end():], [match[0], *archives]
+
+
+def restricted_share_cancellations(sources,target,indexed_ids,*,as_of=''):
+    """Match the issuer's approval and completed cancellation with one share count."""
+    from .company_source_review import evidence_id
+
+    hosts=_issuer_hosts(sources,target)
+    records=[]
+    approval=re.compile(r'原股权激励对象[^。]{0,35}?(?P<people>\d{1,6})人发生了[^。]{0,100}?'
+                        r'激励对象发生变动或业绩考核不达标[^。]{0,60}?公司于(?P<date>'+DATE+r')'
+                        r'[^。]{0,110}?审议通过回购注销[^。]{0,45}?(?P<shares>[\d,]+)股')
+    completion=re.compile(r'公司于(?P<date>'+DATE+r')合计注销了(?P<shares>[\d,]+)股限制性股票')
+    for source in sources:
+        sid=evidence_id(source)
+        if sid not in indexed_ids or not issuer(source,target,hosts):
+            continue
+        pages=document_pages(source)
+        if not pages or not re.search(r'20\d{2}年年度报告',compact(pages[0]['text'])):
+            continue
+        decisions=defaultdict(set)
+        implemented=defaultdict(set)
+        for page in pages:
+            text=compact(page['text'])
+            for match in approval.finditer(text):
+                decisions[match['shares'].replace(',','')].add((match['date'],match['people'],page['page']))
+            for match in completion.finditer(text):
+                implemented[match['shares'].replace(',','')].add((match['date'],page['page']))
+        for shares in decisions.keys() & implemented.keys():
+            approved=decisions[shares]
+            completed=implemented[shares]
+            if len({item[:2] for item in approved})!=1 or len({item[0] for item in completed})!=1:
+                continue
+            decision,people,decision_page=min(approved)
+            actual,actual_page=min(completed)
+            if iso(decision) and iso(decision)<iso(actual) and (not as_of or iso(actual)<=as_of):
+                records.append((sid,decision,actual,shares,people,decision_page,actual_page))
+    return records
+
+
+def align_restricted_share_cancellations(section, records):
+    """Distinguish the approval date from execution when prose merges them."""
+    blocks=section.split('\n\n')
+    archive=[]
+    for i,block in enumerate(blocks):
+        if block.lstrip().startswith(('|','>','据原文披露','```')):
+            continue
+        revised=block
+        for sid,approved,actual,shares,people,approval_page,actual_page in records:
+            plain=compact(block).replace(',','')
+            if not all(token in plain for token in (shares+'股',people,approved,'限制性股票')):
+                continue
+            short=actual.split('年',1)[-1]
+            done=f'{actual}完成该批限制性股票注销（年报 PDF 第 {actual_page} 页）。[{sid}]'
+            revised=re.sub(r'同年'+re.escape(short)+r'[，,]公司正式决定回购注销上述人员获授但尚未解锁的限制性股票。',done,revised)
+            revised=re.sub(r'[；;]并于'+re.escape(actual)+
+                           r'再次确认[^。\n]{0,130}?决定回购注销相应限制性股票。','。'+done,revised)
+            if f'{approved}及{short}分别决定回购注销' in revised:
+                revised=revised.replace(f'{approved}及{short}分别决定回购注销',
+                                        f'{approved}审议通过回购注销')
+                revised=revised.replace('报告期内，公司已实际完成上述限制性股票的回购注销。',
+                    f'审议记录见年报 PDF 第 {approval_page} 页。'+done,1)
+        if revised!=block:
+            blocks[i]=revised
+            archive.append(block)
+    return '\n\n'.join(blocks),archive
+
+
+def replayed_cancellation_blocks(section, archived, records):
+    verified={}
+    reader_blocks=set(re.split(r'\n\s*\n',section.strip()))
+    for block in archived:
+        corrected,old=align_restricted_share_cancellations(block,records)
+        if old==[block] and corrected in reader_blocks:
+            verified[block]=corrected
+    return verified
 
 
 def iso(value):
@@ -43,6 +716,136 @@ def announcement_date(raw):
     m=re.search(r'(?:董事会|特此公告[。！]?)('+DATE+')',t)
     if not m:m=re.search(r'(?:会议|职工代表大会)(?:于|时间[:：])('+DATE+')',t)
     return iso(m[1]) if m else ''
+
+
+def _cites_related_committee_decision(section, day, sid):
+    year,month,date=map(int,day.split('-'))
+    return any(
+        f'[{sid}]' in line and '独立董事专门会议' in line
+        and re.search(r'董事会(?:另行)?(?:通过|决议)取消关联交易控制委员会',line)
+        and (day in line or f'{year}年{month}月{date}日' in line)
+        for line in section.splitlines()
+    )
+
+
+def supervisory_transition(sources, target, indexed_ids, *, as_of='', related_section=''):
+    """Find the issuer's approved changes and their indexed original disclosures."""
+    from .company_diligence import exchange, folded
+    from .company_source_review import evidence_id
+
+    votes={}
+    charters=set()
+    related_reviews={}
+    for source in sources:
+        sid=evidence_id(source)
+        if sid not in indexed_ids or not exchange(source):
+            continue
+        raw,origin=source_body(source)
+        if origin=='discovery_summary':
+            continue
+        body=folded(raw)
+        owner=folded(target)
+        if re.search(r'^(?:#{1,3})?'+re.escape(owner)+r'(?:#{1,4})?章程(?:#|二|20)',body):
+            if '董事会设置审计委员会,行使《公司法》规定的监事会的职权' in body:
+                charters.add(sid)
+            continue
+        board_cover=re.search(re.escape(owner)+r'第[^。]{0,22}次会议决议公告',body[:450])
+        if board_cover:
+            meeting=re.search(r'于('+DATE+r')[^。]{0,30}召开[^。]{0,24}董事会[^。]{0,28}会议',body[:2000])
+            meeting_date=iso(meeting[1]) if meeting else ''
+            if meeting_date and (not as_of or meeting_date<=as_of):
+                for page in document_pages(source):
+                    if ('董事会同意取消关联交易控制委员会,将关联交易控制委员会相关工作及职责纳入独立董事专门会议'
+                            in folded(page['text'])):
+                        matches_title=board_cover[0] in folded(str(get(source,'title') or ''))
+                        related_reviews.setdefault(meeting_date,set()).add((not matches_title,sid,page['page']))
+                        break
+        if not re.search(re.escape(owner)+r'20\d{2}年[^。]{0,24}股东大会决议公告',body[:450]):
+            continue
+        meeting=re.search(r'股东大会召开的时间[:：]('+DATE+r')',body[:3000])
+        meeting_date=iso(meeting[1]) if meeting else ''
+        if not meeting_date or (as_of and meeting_date>as_of):
+            continue
+        for page in document_pages(source):
+            motion=re.search(r'议案名称[:：][^。]{0,110}?取消(?:公司)?监事会并修订[^。]{0,110}?相关议事规则的议案'
+                             r'[》”\"]*审议结果[:：]通过',folded(page['text']))
+            if motion:
+                votes.setdefault(meeting_date,(sid,page['page']))
+                break
+    status=''
+    if votes and charters:
+        changed=max(votes)
+        vote,page=votes[changed]
+        charter=min(charters)
+        status=(f'{changed}股东大会通过取消监事会并修订章程的议案'
+                f'（决议公告 PDF 第 {page} 页）。[{vote}]现行章程规定由董事会审计委员会行使监事会职权。[{charter}]'
+                '下文的监事会会议记录均按其原披露期间理解。')
+    if related_reviews:
+        changed=max(related_reviews)
+        choices=related_reviews[changed]
+        cited={item for item in choices if _cites_related_committee_decision(related_section,changed,item[1])}
+        _,sid,page=min(cited or choices)
+        related=(f'{changed}董事会通过取消关联交易控制委员会，其工作及职责纳入独立董事专门会议'
+                 f'（董事会决议 PDF 第 {page} 页）。[{sid}]')
+        return status, related
+    return status, ''
+
+
+_RELATED_COMMITTEE_SETUP = re.compile(
+    r'(?<!曾)(?:下设|设立了?|设置了?)[^。；\n]{0,110}?关联交易控制委员会[^。；\n]*。'
+)
+_RELATED_CHARTER_PROPOSAL = re.compile(
+    r'(?:股东大会|股东会)会议资料[^。\n]{0,120}?拟取消[“「]?关联交易控制委员会'
+    r'[^。\n]{0,160}?(?:修订|修改)[^。\n]{0,80}?章程[^。\n]*。'
+    r'(?:\[E-[A-Z0-9-]+\])+'
+)
+
+
+def align_supervisory_transition(section, number, transition):
+    """Date historical committee descriptions without changing the original excerpts."""
+    status,related=transition
+    previous=[]
+    if related:
+        blocks=section.split('\n\n')
+        needs_reference=number==2 and related.rsplit('[',1)[-1] not in section
+        for index,block in enumerate(blocks):
+            if block.lstrip().startswith(('据原文披露','>','|','```')) or '历史制度安排' in block:
+                continue
+            if number==7:
+                proposal=_RELATED_CHARTER_PROPOSAL.search(block)
+                if not proposal or related in block:
+                    continue
+                previous.append(block)
+                clarifier=('该材料列示的是提交股东会审议的章程修订议案。'+related+
+                           '章程修订的股东会表决结果以决议公告为准。')
+                blocks[index]=block[:proposal.end()]+clarifier+block[proposal.end():]
+                continue
+            match=_RELATED_COMMITTEE_SETUP.search(block)
+            if not match:
+                continue
+            previous.append(block)
+            note=related if needs_reference else ''
+            blocks[index]=block[:match.start()]+'曾'+match[0]+note+block[match.end():]
+            needs_reference=False
+        section='\n\n'.join(blocks)
+    heading='### 组织架构合理性\n'
+    if number==4 and heading in section and '现行监督架构' not in section and (status or related):
+        section=section.replace(heading,heading+'\n**现行监督架构**。'+status+related+'\n',1)
+    return section,previous
+
+
+def replayed_supervisory_block(block, chapter, section, transition):
+    """Return the same source-backed edit only if the report shows the decision."""
+    _,related=transition
+    if not related or '关联交易控制委员会' not in block:
+        return block
+    day=related[:10]
+    sid=related.rsplit('[',1)[-1].rstrip(']')
+    if not _cites_related_committee_decision(section,day,sid):
+        return block
+    # The chapter already cites the decision. Compare only the changed wording.
+    corrected,_=align_supervisory_transition(block,7 if chapter==7 else 4,transition)
+    return corrected
 
 
 def issuer(source,target,hosts):
@@ -274,6 +1077,202 @@ def appointments(pages,raw):
                              'status':'任命/当选披露','as_of':when,'period':when,'page':page['page'],'fact':m[0],
                              'evidence_quote':m[0],'mode':'股东会实际表决结果'})
     return rows
+
+
+def disclosed_president_handover(sources, target, citations):
+    """Read a linked resignation, interim appointment and subsequent handover."""
+    from .company_source_review import evidence_id
+
+    resignation = re.compile(
+        rf'(?P<when>{DATE})收到公司董事兼总裁(?P<name>{PERSON})先生提交的书面辞职函'
+        r'[^。]{0,90}辞去所担任的公司总裁职务[^。]{0,80}自辞职函送达公司董事会之日起生效。')
+    interim = re.compile(
+        rf'(?P<month>\d{{1,2}})月(?P<day>\d{{1,2}})日召开[^。]{{0,36}}会议，决定聘任'
+        rf'(?P<name>{PERSON})先生担任公司总裁。')
+    successor = re.compile(
+        rf'(?P<decision>{DATE})召开[^。]{{0,36}}会议，公司决定聘任董事长(?P<name>{PERSON})先生兼任公司总裁。'
+        rf'(?P<outgoing>{PERSON})先生自(?P<effective>{DATE})起不再担任公司总裁职务。')
+    hosts = _issuer_hosts(sources,target)
+    candidates = set()
+    for source in sources:
+        source_id=evidence_id(source)
+        if source_id not in citations or source_body(source)[1]=='discovery_summary' or not issuer(source,target,hosts):
+            continue
+        title=compact(get(source,'title'))
+        annual=re.fullmatch(re.escape(compact(target))+r'(20\d{2})年年度报告',title)
+        if not annual:
+            continue
+        pages=document_pages(source)
+        for page in pages:
+            body=re.sub(r'\s+','',page['text'])
+            first=resignation.search(body)
+            if not first:
+                continue
+            second=interim.search(body,first.end(),min(len(body),first.end()+140))
+            if not second:
+                continue
+            third=successor.search(body,second.end(),min(len(body),second.end()+240))
+            if not third or third['outgoing']!=second['name']:
+                continue
+            left=iso(first['when'])
+            appointed=iso(f"{annual[1]}年{second['month']}月{second['day']}日")
+            decided=iso(third['decision'])
+            outgoing=iso(third['effective'])
+            if not (left.startswith(annual[1]) and left<=appointed<=decided<=outgoing
+                    and len({first['name'],second['name'],third['name']})==3):
+                continue
+            # The outgoing officer's last date and the successor's start are
+            # distinct facts. Require the incoming officer's roster date too.
+            roster=re.compile(rf'(?m)^[ \t]*{re.escape(third["name"])}[ \t]+董事长'
+                              rf'[^\n]{{0,120}}(?:\n[ \t]*)?总裁[ \t]+({DATE})')
+            confirmed={iso(m[1]) for p in pages for m in roster.finditer(p['text'])}
+            if confirmed=={outgoing}:
+                candidates.add((first['name'],second['name'],third['name'],left,appointed,decided,outgoing,
+                                source_id,page['page']))
+    facts={candidate[:7] for candidate in candidates}
+    return min(candidates) if len(facts)==1 else None
+
+
+def align_president_handover(section, sources, target, *, save_svg=None):
+    handover=disclosed_president_handover(sources,target,{eid.upper() for eid in cited_evidence_ids(section)})
+    if not handover:
+        return section,[]
+    first,second,third,left,appointed,decided,effective,eid,page=handover
+    cite=f'[{eid}]'
+    term=f'{int(effective[:4])}年{int(effective[5:7])}月{int(effective[-2:])}日'
+    archive=[]
+    for old,new in (
+        (f'{third}长期担任董事长兼总裁',f'{third}担任董事长，并于{term}起再次兼任总裁{cite}'),
+        (f'{third}继续担任董事长兼总裁',f'{third}于{term}起再次兼任总裁{cite}'),
+        (f'**{third}**：继续担任董事长兼总裁。',f'**{third}**：继续担任董事长，于{term}起再次兼任总裁。{cite}'),
+        ('现任公司董事长，已离任总裁职务', '2024年报所载职务为董事长，当期已离任总裁职务'),
+    ):
+        for line in section.splitlines():
+            if old in line and (old.lstrip('*').startswith(third) or (third in line and '2024年年度报告' in line)):
+                archive.append(line)
+                section=section.replace(line,line.replace(old,new),1)
+    heading='### '+HEADINGS[1]
+    title='总裁交接（按生效与决议日期）'
+    if heading in section and (archive or save_svg):
+        rows=[
+            [left,f'{first}辞去总裁，辞职函送达当日生效'],
+            [appointed,f'董事会决定聘任{second}担任总裁'],
+            [decided,f'董事会决定聘任董事长{third}兼任总裁'],
+            [effective,f'{second}卸任总裁，{third}自该日起兼任总裁'],
+        ]
+        intro='**'+title+'**\n\n'
+        table='\n'.join(_table(['日期','事项'],rows))
+        note=f'\n\n来源：年度报告治理说明及任职表，治理说明见 PDF 第 {page} 页。{cite}'
+        previous=intro+table+note
+        if save_svg and (previous in section or title not in section):
+            from .company_optional_visuals import render_svg
+            try:
+                asset=save_svg(render_svg('timeline',[(row,[eid]) for row in rows],numbered_sources=False))
+            except Exception:
+                asset=None
+            if asset:
+                visual=f'![{title}]({asset})'+note
+                if previous in section:
+                    return section.replace(previous,visual,1),[*archive,previous]
+                return section.replace(heading,heading+'\n\n'+visual,1),[*archive,previous]
+        if title not in section:
+            section=section.replace(heading,heading+'\n\n'+previous,1)
+    return section,archive
+
+
+def align_history_governance_dates(section, sources, target):
+    """Split a mixed-year recap when both years are bound to issuer filings."""
+    mixed = re.compile(
+        rf'在资本运作与公司治理方面，(?P<year>20\d{{2}})年发生显著变动：'
+        rf'(?P<outgoing>{PERSON})辞去总裁职务，(?P<incoming>{PERSON})兼任总裁；'
+        rf'(?P<director>{PERSON})当选独立董事，(?P<supervisor>{PERSON})当选监事会主席。')
+    match = mixed.search(section)
+    if not match:
+        return section, []
+
+    citations = {eid.upper() for eid in cited_evidence_ids(section)}
+    handover = disclosed_president_handover(sources, target, citations)
+    if not handover or (handover[0], handover[2], handover[3][:4], handover[6][:4]) != (
+            match['outgoing'], match['incoming'], match['year'], match['year']):
+        return section, []
+
+    from .company_source_review import evidence_id
+
+    prior_year = str(int(match['year']) - 1)
+    prior_title = compact(target) + prior_year + '年年度报告'
+    positions = re.compile(
+        rf'(?m)^\s*(?:{re.escape(match["director"])}[ \t]+独立董事|'
+        rf'{re.escape(match["supervisor"])}[ \t]+监事会主席)[ \t]+选举[ \t]+新聘任[ \t]*$')
+    hosts = _issuer_hosts(sources, target)
+    prior_eids = []
+    for source in sources:
+        eid = evidence_id(source)
+        if (eid not in citations or compact(get(source, 'title')) != prior_title
+                or source_body(source)[1] == 'discovery_summary' or not issuer(source, target, hosts)):
+            continue
+        matched = {line.split()[0] for page in document_pages(source) for line in positions.findall(page['text'])}
+        if matched == {match['director'], match['supervisor']}:
+            prior_eids.append(eid)
+    if len(set(prior_eids)) != 1:
+        return section, []
+
+    revised = (
+        f'{prior_year}年度，{match["director"]}当选独立董事，{match["supervisor"]}当选监事会主席。[{prior_eids[0]}]'
+        f'{match["year"]}年，{match["outgoing"]}辞去总裁职务，董事会于{handover[4]}决定聘任{handover[1]}担任总裁。'
+        f'{match["incoming"]}于'
+        f'{handover[6]}起再次兼任总裁，交接过程见第7章。[{handover[7]}]'
+    )
+    return section[:match.start()] + revised + section[match.end():], [
+        '已校正的旧句（任职年份混写，以正文为准）\n' + match[0]]
+
+
+_OLD_HANDOVER_RECAP='已校正的旧表述（总裁交接次序以正文为准）\n'
+
+
+def complete_president_handover_summary(section, sources, target, chapter):
+    """Restore the intermediate appointment when a recap skips or reverses it."""
+    if not re.search(r'(?:辞去总裁职务|原总裁.{2,8}因工作调动离任)',section):
+        return section,[]
+    handover=disclosed_president_handover(sources,target,{eid.upper() for eid in cited_evidence_ids(section)})
+    if not handover:
+        return section,[]
+    first,second,third,left,appointed,_,effective,eid,page=handover
+    title=f'（年报 PDF 第 {page} 页）。[{eid}]'
+    if chapter==3:
+        intermediate=rf'董事会于{re.escape(appointed)}决定聘任{re.escape(second)}担任总裁。'
+        recap=re.compile(rf'{left[:4]}年，{re.escape(first)}辞去总裁职务，(?:{intermediate})?{re.escape(third)}于'
+                         rf'(?P<effective>{DATE})起再次兼任总裁，交接过程见第7章。\[{eid}\]')
+        replacement=(f'{left}，{first}辞去总裁职务。{appointed}，董事会决定聘任{second}担任总裁。'
+                     f'{effective}起，{third}再次兼任总裁，交接过程见第7章{title}')
+    else:
+        recap=re.compile(rf'原总裁{re.escape(first)}因工作调动离任，{re.escape(third)}重新聘任为总裁；'
+                         rf'{re.escape(second)}先被聘任为总裁后亦因工作调动离任，随后由{re.escape(third)}接任。')
+        replacement=(f'{left}，{first}辞去总裁职务。{appointed}，董事会决定聘任{second}担任总裁。'
+                     f'{effective}起，{second}不再担任总裁，{third}兼任总裁{title}')
+    archive=[]
+    revised=[]
+    for line in section.splitlines(keepends=True):
+        match=recap.search(line)
+        if (match and not line.lstrip().startswith(('|','>','据原文披露'))
+                and (chapter!=3 or iso(match['effective'])==effective)):
+            archive.append(_OLD_HANDOVER_RECAP+line.rstrip())
+            line=line[:match.start()]+replacement+line[match.end():]
+        revised.append(line)
+    return ''.join(revised),archive
+
+
+def replayed_president_handover_lines(section, archived, sources, target, chapter):
+    verified={}
+    for block in archived:
+        if not block.startswith(_OLD_HANDOVER_RECAP):
+            continue
+        previous=block.removeprefix(_OLD_HANDOVER_RECAP)
+        if '\n' in previous:
+            continue
+        corrected, retired=complete_president_handover_summary(previous,sources,target,chapter)
+        if retired==[block] and section.splitlines().count(corrected)==1:
+            verified[previous]=corrected
+    return verified
 
 
 def biography_rows(pages,names,period,target):
@@ -522,6 +1521,11 @@ def render_management(p):
             for key,rows in terms.items()])
         lines+=['','任职表保留各职位的最新已得披露，文件时点不同不保证同时有效，亦不保证今天状态。董事类别、董事长/副董事长、董秘/公司秘书分别更新，不由一个岗位的续聘推断其他岗位续任或董事类别变更。年报标签指该文件任职披露，未另认定为精确年末时点；任期起始字段不直接当本届董事会统一起始日。财务签署人名单不代表完整高管名单。']
     else:lines+=['尚未形成可绑定任职时点的正式人员表；不以搜索简介或财务签字名单补造完整团队。']
+    limits=p.get('diagnostic',{}).get('filters',{})
+    if limits.get('needs_ocr_pages') or limits.get('table_pages_pending'):
+        lines+=['','部分人员原页尚未完成文字或表格提取，未取得的任职字段不能写为企业未披露。']
+        if limits.get('needs_ocr_pages'):
+            lines+=['低文字页尚未执行OCR。']
     registered=[r for r in facts if r['kind']=='registered_role']
     if registered:
         lines+=['','本次平台返回的主要人员登记快照（独立列示，不当作正式任命或完整现任团队）：','']
@@ -567,8 +1571,7 @@ def render_management(p):
     lines+=['','兼职、教育经历及前雇主可作为后续能力访谈线索，不能据此证明客户资源、商业合作、控制权或个人商业化贡献。股权比例、名义持有人及控制关系以第二章已核对字段为准，不由持股比例阈值或共同创始经历自行认定。',
             '','### '+HEADINGS[3],'','已得履历只支持对应教育、工作经历和岗位职责。公司营收、研发投入、员工规模、估值和展会活动不足以归因到某位高管的战略能力、执行力或利益联盟；仍需具体决策、授权、业务结果及独立反馈核对。',
             '','### '+HEADINGS[4],'','本章尚未形成同时绑定具体人员、事件日期、程序状态和处置结果的独立风险记录，不能据此判断不存在风险。任职资格附件中的“未受处罚/不存在所列情形”属于公司声明，不能改写为本项目完成司法、制裁或廉洁核验，也不能把条款列举当作已发生处罚。公司层面的案件、诉讼数量或数据库自身风险条数不直接归为管理人员个人责任；具体事件见第九章核对与后续穿透。',
-            '','供应商、采购与经销商的稳定/无腐败结论不由本章模板示例推导；只有涉及明确管理人员的关系及具体行为证据才能支持相应判断。',
-            '','### '+HEADINGS[5],'']+['- '+g for g in p['information_gaps']]
+            '','供应商、采购与经销商的稳定/无腐败结论不由本章模板示例推导；只有涉及明确管理人员的关系及具体行为证据才能支持相应判断。']
     return '\n'.join(lines)
 
 

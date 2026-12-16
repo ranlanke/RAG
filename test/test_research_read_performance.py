@@ -1,5 +1,6 @@
 """Prevent expensive UI reads from loading archived research bodies."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import threading
 
@@ -64,6 +65,34 @@ def test_intake_read_filters_in_sql_instead_of_loading_the_relationship(read_api
     assert len(response.content)<1024
 
 
+def test_company_creation_validates_credit_code_before_writing_and_saves_identity(read_api, monkeypatch):
+    client, headers, statements = read_api
+    monkeypatch.setattr(api.research_store, 'put_text', lambda key, *_: key)
+    payload = {
+        'title': '用友网络尽调报告',
+        'target_type': 'company',
+        'target_name': ' 用友网络 ',
+        'unified_social_credit_code': '91110000600001760Q',
+        'metadata': {'company_name': '其他公司', 'ai_search_enabled': True},
+    }
+    invalid = client.post('/research/projects', headers=headers, json=payload)
+    assert invalid.status_code == 400
+    assert invalid.json()['detail'] == '统一社会信用代码校验失败，请核对后重试'
+    assert not any(sql.lstrip().upper().startswith('INSERT') for sql, _ in statements)
+
+    payload['unified_social_credit_code'] = '９１１１００００ ６００００１７６０ｐ'
+    valid = client.post('/research/projects', headers=headers, json=payload)
+    assert valid.status_code == 200, valid.text
+    project = valid.json()
+    assert project['target_name'] == '用友网络'
+    response = client.get(f"/research/projects/{project['id']}/run-intake", headers=headers)
+    assert response.status_code == 200
+    intake = response.json()['intake']
+    assert intake['company_name'] == '用友网络'
+    assert intake['official_identifier'] == '91110000600001760P'
+    assert intake['ai_search_enabled'] is True
+
+
 def test_detail_omits_archived_bodies_and_preserves_saved_text_and_trace_meaning(read_api):
     client,headers,statements=read_api
     response=client.get('/research/projects/1/detail',headers=headers)
@@ -87,6 +116,37 @@ def test_lightweight_review_parameters_remain_authenticated_and_owner_scoped(rea
     other={'Authorization':'Bearer '+auth.create_access_token('read-other','user')}
     assert client.get(path,headers=other).status_code==403
     assert client.get('/research/projects/999/run-intake',headers=headers).status_code==404
+
+
+def test_paused_company_intake_returns_current_balance_confirmation_without_loading_chapters(read_api,tmp_path,monkeypatch):
+    from company_flow_state import FlowJournal
+    from research_store import ResearchObjectStore
+
+    client,headers,_=read_api
+    with closing(client.app.dependency_overrides[auth.get_db]()) as sessions:
+        db=next(sessions)
+        project=db.get(ResearchProject,1)
+        project.target_type='company'
+        project.status='paused'
+        db.commit()
+    store=ResearchObjectStore()
+    store.mode='local'
+    store.local_root=tmp_path/'checkpoint'
+    journal=FlowJournal(store,1,{'target_name':'Synthetic subject'})
+    journal.stop_model('company_flow_provider_balance','12','review','local proof')
+    journal.data['status']='budget_exhausted'
+    journal.data['packages']={'_state_object_v1':True,'key':'chapters-not-loaded'}
+    journal.save()
+    expected=journal.provider_balance_resume_token()
+    monkeypatch.setattr(api,'research_store',store)
+    path='/research/projects/1/run-intake'
+    response=client.get(path,headers=headers)
+    assert response.status_code==200 and response.json()['provider_balance_resume_token']==expected
+    assert response.headers['cache-control']=='no-store'
+    assert 'provider_balance_resume_token' not in response.json()['intake']
+    assert client.get(path,headers={'Authorization':'Bearer '+auth.create_access_token('read-other','user')}).status_code==403
+    assert journal.confirm_provider_balance(expected)
+    assert client.get(path,headers=headers).json()['provider_balance_resume_token'] is None
 
 
 def test_repository_returns_only_requested_excerpts_without_loading_whole_bodies(read_api):

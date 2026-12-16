@@ -8,6 +8,66 @@ from .company_text import OriginalTextView,match_compact
 DAY=r'20\d{2}年\d{1,2}月\d{1,2}日'
 NUMBER=r'\d[\d,]*(?:\.\d+)?'
 
+_LOSS_LABELS=('应收账款坏账损失','合同资产减值损失','长期股权投资减值损失')
+_NOTICE_TOTAL=re.compile(r'信用(?:减值损失和|及)资产减值损失(?:金额)?合计(?P<amount>'+NUMBER+r')元'
+                         r'|合计计提信用及资产减值损失(?P<prior>'+NUMBER+r')元')
+_FIRST_NOTICE=re.compile(
+    rf'(?m)^(?:在资产质量与业务回款方面，公司于|董事会于)(?P<meeting>{DAY})'
+    r'审议通过计提资产减值准备议案[，。][^\n]+?'
+    r'(?:提示需重点核查对应客户的真实性及交易背景。|还需调取客户账龄、项目验收及投资估值底稿。)$')
+_NOTICE_QUOTE=re.compile(
+    r'(?m)^据原文披露：「合计计提信用及资产减值损失'+NUMBER+r'元。其中'
+    +r'，'.join(label+NUMBER+r'元' for label in _LOSS_LABELS)+r'。」(?:\[E-[A-Z0-9]{12}\])*$')
+
+
+def project_issuer_impairment(section,target,sources,as_of='',*,indexed_ids=None,canonical=''):
+    """Reproduce issuer notice figures without inferring individual transaction quality."""
+    from .company_evidence import document_pages
+    from .company_risk_register import folded, issuer_impairment_entries
+
+    claim=_FIRST_NOTICE.search(section)
+    quote=_NOTICE_QUOTE.search(section) if canonical else None
+    if not claim and not quote:
+        return section
+    raw=(claim or quote)[0]
+    total=_NOTICE_TOTAL.search(raw)
+    labels=[re.search(label+rf'\s*({NUMBER})元',raw) for label in _LOSS_LABELS]
+    parent=re.search(r'(?:归母净利润减少)(?:约)?('+NUMBER+r')元',raw)
+    if not total or not all(labels) or (claim and not parent):
+        return section
+    expected=Decimal((total['amount'] or total['prior']).replace(',',''))
+    agreed=set()
+    for source in sources:
+        entries=issuer_impairment_entries(target,[source],{},as_of)
+        for entry in entries:
+            fact=entry['fact_record']
+            sid=fact['evidence_id']
+            if indexed_ids is not None and sid not in indexed_ids:
+                continue
+            if expected!=fact['loss_amount'] or (parent and Decimal(parent[1].replace(',',''))!=fact['parent_profit_decrease']):
+                continue
+            for page in document_pages(source):
+                flat=folded(page['text'])
+                meeting=re.search(rf'于({DAY})召开[^。]{{1,120}}审议通过了[^。]{{0,35}}计提资产减值准备的议案',flat)
+                if not meeting or (claim and meeting[1]!=claim['meeting']) or not all(
+                    (native:=re.search(label+rf'({NUMBER})',flat))
+                    and Decimal(native[1].replace(',',''))==Decimal(value[1].replace(',',''))
+                    for label,value in zip(_LOSS_LABELS,labels)
+                ):
+                    continue
+                tag=f'[{sid}]'
+                components='、'.join(label+value[1]+'元' for label,value in zip(_LOSS_LABELS,labels))
+                agreed.add(f'董事会于{meeting[1]}审议通过计提资产减值准备议案（公告 PDF 第 {page["page"]} 页）。{tag}'
+                           +fact['fact']+tag+f'主要项目包括{components}（公告 PDF 第 {page["page"]} 页）。{tag}'
+                           '核对逐项形成原因和可回收金额，需查看对应账龄、验收及投资估值资料。')
+    if len(agreed)!=1:
+        return section
+    projected=agreed.pop()
+    if canonical and projected not in canonical:
+        return section
+    match=claim or quote
+    return section[:match.start()]+projected+section[match.end():]
+
 
 def _view(page):
     view=OriginalTextView(page['text'])
@@ -51,6 +111,50 @@ def combined_control_rows(pages,target,base):
             records.append({**base,'kind':'internal_control_opinion','cutoff':_day(dt[1]),'state':state,
                 'page':page['page'],'period':_day(dt[1])+'财务报告内控','fact':original,'evidence_quote':original,
                 'opinion_format':'combined_auditor_report','mode':'年报所载内控审计意见；不扩展为全部非财务控制或团队能力评价'})
+    return records
+
+
+def standalone_control_rows(pages,target,base):
+    """Bind an independent control opinion to its dated audit engagement."""
+    if not target or not pages:
+        return []
+    # Without physical pages, the preserved text is one block and no page is
+    # asserted. With physical pages, keep the opinion's own native page.
+    name=re.escape(match_compact(target))
+    cover,_=_view(pages[0])
+    if not re.search(name+r'.{0,20}内部控制审计报告',cover[:220]):
+        return []
+    scope=None
+    records=[]
+    for page in pages[:4]:
+        flat,quote=_view(page)
+        scope=scope or re.search(
+            name+r'(?:全体股东|董事会)[：:].{0,150}我们审计了'+name+
+            r'(?:[（(]以下简称[“"]?(?P<alias>[^（）()“”"]{2,32})[”"]?[）)])?'
+            r'(?:于)?(?P<date>'+DAY+r')(?:的)?财务报告内部控制的有效性。',flat)
+        if not scope or not _day(scope['date']):
+            continue
+        heading=re.search(r'四[、.]财务报告内部控制审计意见',flat)
+        if not heading:
+            continue
+        entity = f'(?:{name}|{re.escape(scope["alias"])})' if scope['alias'] else name
+        opinion=re.match(r'我们认为[，,：:]?'+entity+r'[^。]{5,400}。',flat[heading.end():])
+        if not opinion:
+            continue
+        text=opinion[0]
+        state=('ineffective' if re.search(r'未能?在所有重大方面保持有效|财务报告内部控制无效',text)
+               else 'qualified' if re.search(r'除.{1,100}外.{1,100}有效',text)
+               else 'effective' if '在所有重大方面保持了有效的财务报告内部控制' in text else None)
+        if not state:
+            continue
+        cutoff=_day(scope['date'])
+        opinion_date=re.search(r'于('+DAY+r')',text)
+        if opinion_date and _day(opinion_date[1])!=cutoff:
+            continue
+        original=quote(heading.end(),heading.end()+opinion.end())
+        records.append({**base,'kind':'internal_control_opinion','cutoff':cutoff,'state':state,
+            'page':page['page'],'period':cutoff+'财务报告内控','fact':original,'evidence_quote':original,
+            'opinion_format':'standalone_auditor_report','mode':'独立内控审计原报告，意见限于财务报告内部控制。'})
     return records
 
 

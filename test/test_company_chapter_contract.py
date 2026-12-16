@@ -35,6 +35,30 @@ def test_ui_has_exactly_one_option_per_body_chapter_and_fourteen_unique_agents()
     assert public_config()['chapters'][0]['title']=='摘要'
 
 
+@pytest.mark.parametrize('number',range(2,11))
+def test_research_chapters_render_only_template_headings(number):
+    from report_agents.company_chapter_synthesis import contract_for
+    from report_agents.company_corpus_writer import render_compact_chapters
+    from report_agents.company_delivery_contract import fill_evidence_gaps
+
+    p=project()
+    title,sections=outline()[number-1]
+    assert contract_for(number,outline(),p.target_name)['chapter_summary_required']
+    assert not {'视觉证据/图谱证据','本章待核验事项','核验判断与具体缺口'} & set(sections)
+    assert ('技术/供应商/资金往来穿透' in sections)==(number==10)
+    assert ('结论与行动建议' in sections)==(number==9)
+    groups=[{'chapter':number,'aspect':name,'summary':'模板主题的已核事实。','evidence_ids':['E-ABCDEF']}
+        for name in sections]
+    groups.append({'chapter':number,'aspect':'本章小结','content_role':'chapter_summary',
+        'summary':'过往自动加上的小结。','evidence_ids':['E-ABCDEF']})
+    rendered=render_compact_chapters(p,{'groups':groups},outline(),{})[number]
+    p.company_question_coverage={number:{'questions':[{'question':'缺口问题','status':'partial',
+        'missing_fields':['实际未披露字段'],'next_step':'核对对应原件。'}]}}
+    result=fill_evidence_gaps({number:rendered},{},outline(),project=p)[number]
+    assert re.findall(r'^### (.+)$',result,re.M)==sections+['本章小结']
+    assert '实际未披露字段' in result and '过往自动加上的小结' in result
+
+
 def test_template_examples_are_chapter_local_and_mismatched_example_is_quarantined():
     assert chapter(11)['source_cells']['description']==['B23','B24']
     for n in (2,3,9):
@@ -163,3 +187,41 @@ def test_delivery_followup_keeps_template_heading():
     assert followup_chapter(project(),outline()).startswith('## 14. 后续研究点\n')
     assert delivery_requirements(intake(['company.ch09']))['required_chapters']==[2,6,9]
     assert delivery_requirements(intake([]))['required_chapters']==[2,6]
+def test_ordinal_claim_citation_must_have_a_local_source_mapping():
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import assess_delivery, unresolved_numeric_source_markers
+
+    section = '''## 7. 团队
+
+### 任职图
+
+图中编号1至4见年报。[E-6C5793D0E952]
+
+图示任职记录[1]。
+
+[1] [E-6C5793D0E952]
+
+### 股份质押
+
+公告列示质押登记日期[1]。
+章程条款[2](https://example.com/source)。
+资料另有脚注[^3]。
+
+> 原文数据样式A[4]。
+
+\x60\x60\x60mermaid
+GraphA[5]
+\x60\x60\x60
+'''
+    assert unresolved_numeric_source_markers(section) == ['1']
+    result = assess_delivery(SimpleNamespace(target_name='某公司'), section)
+    assert '第7章的临时引用编号尚未绑定来源：[1]' in result['errors']
+
+
+def test_balance_confirmation_is_transient_and_never_part_of_saved_intake():
+    from research_api import _locked_run_intake
+    from research_schemas import ResearchRunRequest
+
+    request=ResearchRunRequest(target_type='company',provider_balance_resume_token='a'*64)
+    assert request.provider_balance_resume_token=='a'*64
+    assert 'provider_balance_resume_token' not in _locked_run_intake(request,'company')

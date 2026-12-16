@@ -176,6 +176,13 @@ def _chapter_summary_cards(packages: dict[str, Any]) -> list[dict[str, Any]]:
             latest=max(r.get('document_period_end','') for r in roles)
             for r in [r for r in roles if r.get('document_period_end','')==latest][:2]:
                 result.append({**r,'summary_topic':'governance','fact':r['period']+'文件名册列示：'+r['entity']+'，'+r['source_role']+'；名册生效日未另载，不认定截至研究日仍在任。'})
+    risk_register=packages.get('risk_register') or {}
+    for entry in risk_register.get('entries', []):
+        record=entry.get('fact_record') or {}
+        ids=entry.get('evidence_ids') or []
+        if entry.get('kind')=='reviewed_event' and ids and record.get('fact'):
+            result.append({**record,'evidence_id':ids[0],'support_evidence_ids':ids,
+                'summary_topic':'risk','evidence_scope':'source_attributed'})
     assessment = packages.get('assessment') or {}
     financial = [r for r in assessment.get('financial_observations', [])
                  if r.get('cutoff') and r.get('unit') and not r.get('printed_yoy_conflict')]
@@ -217,11 +224,15 @@ def _chapter_summary_cards(packages: dict[str, Any]) -> list[dict[str, Any]]:
     benchmarks = [r for r in (packages.get('reputation') or {}).get('facts', []) if r.get('kind') == 'benchmark']
     target = next((r for r in benchmarks if r.get('target_row')), None)
     if target:
-        peers = [r for r in benchmarks if not r.get('target_row') and all(
-            r.get(k) == target.get(k) for k in ('metric', 'period', 'unit', 'basis', 'source_url'))]
-        for r in [target] + peers[:1]:
-            result.append({**r, 'summary_topic': 'competition', 'evidence_scope': 'industry_context',
-                           'fact': f"{r['period']}，{r['entity']}的{r['metric']}为{r['value']}；统计口径：{r['basis']}。"})
+        peer = next((r for r in benchmarks if not r.get('target_row') and r.get('entity')
+                     and r['entity'] != target['entity'] and EVIDENCE_ID.fullmatch(str(r.get('evidence_id') or ''))
+                     and all(r.get(k) == target.get(k) for k in ('metric', 'period', 'unit', 'basis', 'source_url'))), None)
+        text = f"{target['period']}，{target['entity']}的{target['metric']}为{target['value']}"
+        if peer:
+            text += f"，同一口径下{peer['entity']}为{peer['value']}"
+        result.append({**target, 'summary_topic': 'competition', 'evidence_scope': 'industry_context',
+                       'fact': text + f"；统计口径：{target['basis']}。",
+                       **({'support_evidence_ids':list(dict.fromkeys([target['evidence_id'],peer['evidence_id']]))} if peer else {})})
     return result
 
 
@@ -451,6 +462,8 @@ def build_company_summary_prompt(project: Any, package: dict[str, Any], complete
         for i, text in completed_sections.items() if 2 <= i <= 12
     }
     return f"""请撰写目标公司桌面研究报告第一章，且只输出第一章。
+第十二章评分状态由程序统一显示，总体评估只写证据支持的经营判断与待核事项。不要另写分数、打分范围或评分状态。
+选用多来源事实卡时，evidence_ids必须完整列出该卡的support_evidence_ids；不要补列没有使用的证据。
 模板来源：工作簿“目标公司桌面研究”A2:B2。该行C2为空；其他章节few-shot只作表达参考，不能借用其中的事实和安全结论。
 研究对象：{project.target_name}
 研究任务：{project.description or '目标公司的公开资料桌面研究'}
@@ -551,20 +564,27 @@ def normalize_company_summary(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.splitlines()).strip()
 
 
-def summary_observations(text: str, package: dict[str, Any]) -> list[str]:
+def summary_format_errors(text: str) -> list[str]:
     errors: list[str] = []
-    by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for fact in package["facts"]:
-        by_id[fact["evidence_id"]].append(fact)
-        for eid in fact.get('support_evidence_ids') or []:
-            if eid!=fact['evidence_id']:by_id[eid].append(fact)
     if not text.startswith("## 1. 摘要") or re.findall(r"^### (.+)$", text, re.M) != list(SUMMARY_HEADINGS):
         errors.append("必须保留模板的一个章节标题和五个小标题")
+    elif any(not section.strip() for section in re.split(r'(?m)^### .+$',text)[1:]):
+        errors.append("摘要小节内容为空")
     if re.search(r"^\s*\|", text, re.M):
         errors.append("摘要不得出现表格")
     body = EVIDENCE_ID.sub("", re.sub(r"(?m)^#+.*$", "", text))
     if len(_compact(body)) > 1400:
         errors.append("摘要超过1400字")
+    return errors
+
+
+def summary_observations(text: str, package: dict[str, Any]) -> list[str]:
+    errors=summary_format_errors(text)
+    by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for fact in package["facts"]:
+        by_id[fact["evidence_id"]].append(fact)
+        for eid in fact.get('support_evidence_ids') or []:
+            if eid!=fact['evidence_id']:by_id[eid].append(fact)
     unknown = set(EVIDENCE_ID.findall(text)) - set(by_id)
     if unknown:
         errors.append("未知或未投递的证据编号：" + "、".join(sorted(unknown)))
@@ -589,12 +609,13 @@ def summary_observations(text: str, package: dict[str, Any]) -> list[str]:
         if re.search(r"本章所有|完整事实卡|严格锚定|未引入外部常识|(?:缺乏|未披露|亦无).{0,20}(?:分部|季度|融资活动|业务板块收入)", line):
             errors.append("包含重复过程说明或将摘要材料范围扩大为全库信息缺失")
         if ids and ids <= set(by_id):
-            for eid in ids:
-                for card in by_id[eid]:
-                    if card.get('support_evidence_ids') and not set(card['support_evidence_ids'])<=ids:
-                        errors.append('多来源归纳的摘要缺少共同支持的原件编号')
-            support = " ".join(f["fact"] + " " + f.get("period", "") for eid in ids for f in by_id[eid])
-            supported_cards = [f for eid in ids for f in by_id[eid]]
+            supported_cards = [card for eid in ids for card in by_id[eid]
+                               if set(card.get('support_evidence_ids') or [card['evidence_id']]) <= ids]
+            bound = {eid for card in supported_cards
+                     for eid in (card.get('support_evidence_ids') or [card['evidence_id']])}
+            if ids - bound:
+                errors.append('多来源归纳的摘要缺少共同支持的原件编号')
+            support = " ".join(f["fact"] + " " + f.get("period", "") for f in supported_cards)
             if any(f.get('original_record_kind')=='goodwill_impairment_loss' for f in supported_cards) and re.search(
                 r'(?:不|不能)证明已发生(?:事故或)?(?:减值)?损失|(?:尚未|并未|未)(?:确认|发生)(?:商誉)?减值损失',line):
                 errors.append('已确认年度减值损失不能套用召回公告未证明发生损失的表述')
@@ -636,30 +657,79 @@ def summary_observations(text: str, package: dict[str, Any]) -> list[str]:
 def summary_errors(text: str, package: dict[str, Any]) -> list[str]:
     """Check format and citation closure; semantic observations go to review."""
     observations = summary_observations(text, package)
-    structural = ('必须保留模板', '摘要不得出现表格', '未知或未投递的证据编号',
-                  '事实段落没有就近引用', '多来源归纳的摘要缺少共同支持的原件编号')
-    return [message for message in observations if message.startswith(structural)]
+    structural = ('必须保留模板', '摘要不得出现表格', '摘要小节内容为空', '未知或未投递的证据编号',
+                  '事实段落没有就近引用', '多来源归纳的摘要缺少共同支持的原件编号', '摘要超过1400字')
+    errors = [message for message in observations if message.startswith(structural)]
+    if package.get('assessment_state') and any(
+            re.search(r'未(?:给出|进行|形成|提供).{0,12}(?:评分|打分)|不(?:进行|作).{0,12}(?:评分|打分)|综合(?:评分|得分)', line)
+            for line in text.splitlines()[:-1]):
+        errors.append('摘要另行描述评分状态，须沿用综合评估')
+    return errors
+
+
+def summary_with_assessment(text, package):
+    state = package.get('assessment_state') or {}
+    if not state or not text.startswith('## 1. 摘要'):
+        return text
+    if state['has_overall_score']:
+        line = '本报告已形成综合评分，计算口径与结果见第十二章。'
+    elif state['scored']:
+        line = (f"本报告已有部分维度评分，{len(state['scored'])}项已评分，"
+                f"{len(state['unscored'])}项仍待补证，单一综合评分尚未形成。")
+    else:
+        line = '本报告尚未形成数值评分，定性评价及证据范围见第十二章。'
+    return text.rstrip() + '\n' + line
+
+
+def summary_from_assessment(project, package, findings):
+    """Publish the same independently reviewed judgments in chapters 1 and 12."""
+    by_theme = {f['id']: f for f in findings}
+    blocks = [f'本报告研究{project.target_name}的业务、经营表现及已识别风险。']
+    themes = [('business', 'governance', 'team', 'technology', 'funding'), ('risk',),
+              ('competition',), ('performance',)]
+    missing = {'business': '本次研究尚未形成可列示的业务判断。',
+               'risk': '本次研究尚未形成通过复核的风险判断，已核事项见第十一章。',
+               'competition': '本次研究未形成可比结论，竞争位置待核验。',
+               'performance': '本次研究尚未形成可列示的综合经营判断。'}
+    for group in themes:
+        lines = [f['text'].strip() + ('' if f.get('paragraphs') else ''.join(f'[{e}]' for e in f['evidence_ids']))
+                 for theme in group if (f := by_theme.get(theme))]
+        blocks.append('\n\n'.join(lines) if lines else missing[group[0]])
+    text = '\n\n'.join(['## 1. 摘要', *(f'### {heading}\n{body}'
+                        for heading, body in zip(SUMMARY_HEADINGS, blocks))])
+    return summary_with_assessment(text, package)
 
 
 def fallback_company_summary(project: Any, package: dict[str, Any]) -> str:
     """Format literal verified cards only. Missing content stays in metadata."""
     blocks = {heading: [] for heading in SUMMARY_HEADINGS}
     seen = set()
+    limits = {'核心发现点':4,'需关注信号':2,'公司所属赛道竞争格局':1}
     for card in package.get('facts', []):
         text = str(card.get('fact') or '').strip()
         ids = card.get('support_evidence_ids') or [card['evidence_id']]
         key = (text, tuple(ids))
-        if not text or key in seen:
+        if not text or key in seen or len(text) > 220 or '|' in text or '\n' in text:
             continue
         seen.add(key)
         topic = card.get('summary_topic')
         heading = ('需关注信号' if topic == 'risk' else
                    '公司所属赛道竞争格局' if topic == 'competition' else '核心发现点')
+        if len(blocks[heading]) >= limits[heading]:
+            continue
         blocks[heading].append('- ' + text + ''.join(f'[{eid}]' for eid in dict.fromkeys(ids)))
+    blocks['报告概述'] = [f"本报告研究{getattr(project,'target_name','目标公司')}及其公开资料。"]
+    blocks['总体评估'] = ['本报告的综合判断以正文所列核查范围及原件为准。']
+    missing = {'核心发现点':'本次研究可列示的核心发现待核验。',
+               '需关注信号':'本次研究尚未形成可在摘要列示的具体关注信号。',
+               '公司所属赛道竞争格局':'本次研究未形成可比结论，竞争位置待核验。'}
+    for heading, line in missing.items():
+        if not blocks[heading]:
+            blocks[heading] = [line]
     lines = ['## 1. 摘要']
     for heading in SUMMARY_HEADINGS:
         lines += ['', '### ' + heading, *blocks[heading]]
-    return '\n'.join(lines)
+    return summary_with_assessment('\n'.join(lines),package)
 
 
 def package_fingerprint(package: dict[str, Any]) -> str:

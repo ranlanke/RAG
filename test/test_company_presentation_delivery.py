@@ -91,6 +91,75 @@ def test_export_requires_exact_word_and_annex_package_in_addition_to_render_gate
     assert finalize_export({**metadata,**bundle_metadata},contract,{'docx_render_status':'passed'})['company_delivery_contract']['delivery_ready']
 
 
+def test_bundle_carries_attachment_under_the_actual_word_link_target():
+    from docx_exporter import markdown_to_docx_bytes
+
+    word = markdown_to_docx_bytes('原文见[章节证据附件](evidence-annex.html)。', title='样本报告')
+    annex = '<html><h1>第8章原件</h1></html>'
+    payload, _ = delivery_bundle(word, '', chapter_annex=annex)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        assert archive.read('章节证据附件.html').decode() == annex
+        assert archive.read('evidence-annex.html').decode() == annex
+        assert 'reader-excerpts.html' not in archive.namelist()
+
+
+@pytest.mark.parametrize('mode', ['detailed','analysis_with_annex'])
+def test_download_from_save_includes_the_chapter_evidence_attachment(monkeypatch, mode):
+    from unittest.mock import Mock
+    import report_knowledge
+    import research_api
+    import research_workflow
+    from report_agents import company_delivery_contract as contract
+    from report_agents.company_reader_format import excerpt_appendix
+
+    project,text=project_with_annex() if mode=='analysis_with_annex' else good_contract_project()
+    project.id=1;project.target_type='company';project.title='公司研究';project.industry=''
+    project.company_reader_excerpts={6:['据原文披露：「表内数字保留在章节附件。」']}
+    project.company_chapter_appendix_html=excerpt_appendix(project.company_reader_excerpts)
+    expected_hash=hashlib.sha256(project.company_chapter_appendix_html.encode()).hexdigest()
+    workflow=research_workflow.ResearchWorkflow.__new__(research_workflow.ResearchWorkflow)
+    database=Mock();database.query.return_value.filter.return_value.order_by.return_value.first.return_value=None
+    files={}
+
+    def save_binary(key, content, *args):
+        files[key]=content
+        return key
+
+    monkeypatch.setattr(research_workflow.research_store,'put_text',lambda key,*args:key)
+    monkeypatch.setattr(research_workflow.research_store,'put_bytes',save_binary)
+    monkeypatch.setattr(report_knowledge,'sync_report_safely',lambda *a:None)
+    monkeypatch.setattr(contract,'validate_docx',lambda *a:{'docx_integrity_status':'passed'})
+    monkeypatch.setattr(contract,'audit_pdf_layout',lambda *a:{'docx_layout_status':'passed'})
+    monkeypatch.setattr(workflow,'_select_report_outline',lambda *a:OUTLINE)
+    monkeypatch.setattr(workflow,'_render_docx_quality',lambda *a:({'docx_render_status':'passed'},b'%PDF-test'))
+    monkeypatch.setattr(workflow,'_validate_delivery_report',lambda *a:None)
+    artifact=workflow.save_artifact(database,project,'desktop_report','公司研究',text)
+    meta=artifact.artifact_metadata
+    assert meta['chapter_annex_sha256']==expected_hash
+    assert meta['company_delivery_contract']['delivery_ready'],meta
+    assert meta['default_download_format']=='zip'
+    without_attachment={**meta,'chapter_annex_sha256':'different'}
+    result=finalize_export(without_attachment,meta['company_delivery_contract'],{'docx_render_status':'passed'})
+    assert 'chapter_evidence_annex_not_exported' in result['company_delivery_contract']['errors']
+    without_excerpt_records=NS(**vars(project));without_excerpt_records.company_reader_excerpts={}
+    report_with_reference=text+'\n\n## 13. 信息来源\n\n见随附的《章节证据附件》。'
+    missing=assess_delivery(without_excerpt_records,report_with_reference)
+    assert '来源索引引用了章节证据附件，但缺少可验证的附件记录' in missing['errors']
+
+    database.query.return_value.options.return_value.filter.return_value.first.return_value=artifact
+    monkeypatch.setattr(research_api,'_get_project',lambda *a:project)
+    monkeypatch.setattr(research_api.research_store,'get_bytes',files.__getitem__)
+    download=research_api.download_artifact(artifact_id=1,db=database,current_user=object())
+    assert download.media_type=='application/zip'
+    with zipfile.ZipFile(io.BytesIO(download.body)) as archive:
+        assert archive.read('章节证据附件.html').decode()==project.company_chapter_appendix_html
+        if mode=='analysis_with_annex':
+            assert archive.read('完整证据附件.html').decode()==project.company_evidence_annex_html
+            assert archive.read('分析主报告.docx')==files[meta['docx_object_key']]
+        else:
+            assert archive.read('主报告.docx')==files[meta['docx_object_key']]
+
+
 def test_placement_journal_restores_only_native_source_bound_candidates(tmp_path):
     project=checkpoint_project();storage=store(tmp_path);project.company_generation_checkpoint_store=storage
     rows=[record()];usage={'records':rows}
@@ -132,8 +201,10 @@ def test_corrupted_placement_journal_never_restores_a_green_flag(tmp_path):
 @pytest.mark.parametrize('missing',[False,True])
 def test_download_returns_complete_bundle_or_explicit_error_without_silently_losing_annex(monkeypatch,missing):
     import research_api
+    bundle_key = 'projects/1/desktop_report/bundle.zip'
     artifact=NS(id=7,project_id=1,artifact_type='desktop_report',title='公司报告',version=1,created_by='workflow',
-        artifact_metadata={'default_download_format':'zip','delivery_bundle_object_key':'bundle.zip','docx_object_key':'main.docx'})
+        artifact_metadata={'default_download_format':'zip','delivery_bundle_object_key':bundle_key,
+                           'docx_object_key':'projects/1/desktop_report/main.docx'})
     class Query:
         def options(self,*a):return self
         def filter(self,*a):return self
@@ -141,7 +212,7 @@ def test_download_returns_complete_bundle_or_explicit_error_without_silently_los
     db=NS(query=lambda *a:Query())
     monkeypatch.setattr(research_api,'_get_project',lambda *a:NS())
     def read(key):
-        assert key=='bundle.zip'
+        assert key==bundle_key
         if missing:raise FileNotFoundError(key)
         return b'complete-bundle-bytes'
     monkeypatch.setattr(research_api.research_store,'get_bytes',read)

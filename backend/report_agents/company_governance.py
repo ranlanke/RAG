@@ -41,6 +41,10 @@ ALIASES = {
     "经营范围": ("经营范围", "businessScope", "Scope"),
     "人员规模": ("人员规模", "员工人数", "staffNumRange"),
     "参保人数": ("参保人数", "socialStaffNum"),
+    "分支机构参保人数": ("分支机构参保人数",),
+    "核准日期": ("核准日期",),
+    "登记机关": ("登记机关",),
+    "所属地区": ("所属地区",),
     "实际控制人": ("实际控制人", "actualController"),
     "数据日期": ("数据日期", "数据基准日", "截至日期", "截止日期", "as_of_date", "data_date"),
 }
@@ -142,6 +146,113 @@ def _registry_value_key(field, value):
             except ValueError:
                 pass
     return ('literal', value)
+
+
+def bind_dedicated_registry_rows(section,target,identifier,sources,cutoff=''):
+    """Bind registry fields to the matched record and scope the provider citation."""
+    from .company_source_review import evidence_id
+
+    start=re.search(r'(?m)^### 主体工商信息表[ \t]*$',section)
+    if not start:
+        return section
+    following=re.search(r'(?m)^### ',section[start.end():])
+    end=start.end()+following.start() if following else len(section)
+    rows=section[start.end():end]
+    if not identifier:
+        # Older checkpoints predate the two-field intake.
+        candidates=set(re.findall(r'(?m)^\|\s*\**统一社会信用代码\**\s*\|\s*([0-9A-Z]{18})\s*\|',rows))
+        if len(candidates)==1:
+            identifier=candidates.pop()
+    if not re.fullmatch(r'[0-9A-Z]{18}',str(identifier or '')):
+        return section
+    matches=[]
+    for source in sources:
+        metadata=get(source,'source_metadata',{}) or {}
+        if (metadata.get('tool')!='get_company_registration_info' or
+                metadata.get('entity_validation')!='verified' or not get(source,'url')):
+            continue
+        fields,_=read_fields(get(source,'content') or '',target)
+        if fields.get('企业名称')==target and fields.get('统一社会信用代码')==identifier:
+            matches.append((str(metadata.get('retrieved_at') or '')[:10],evidence_id(source),fields))
+    if not matches:
+        return section
+    observed,sid,fields=max(matches,key=lambda row:(row[0],row[1]))
+    proof='企查查工商登记'
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}',observed):
+        proof+=f'（查询于{observed}'+('，晚于研究截止日' if cutoff and observed>cutoff else '')+'）'
+    proof+=f'[{sid}]'
+
+    def bind(match):
+        label=match['label'].strip('* ')
+        field={'注册资本及单位':'注册资本','成立时间':'成立日期'}.get(label,label)
+        value=match['value'].strip()
+        source_value=fields.get(field)
+        note=match['note'].strip()
+        includes_citation=bool(cited_evidence_ids(note))
+        if not includes_citation and field not in {'统一社会信用代码','登记状态','注册资本','成立日期'}:
+            return match[0]
+        if field in {'注册资本','实缴资本'} and source_value:
+            def normalize(amount):
+                return compact(amount).replace(',','').replace('，','').replace('万元人民币','万元').replace('万人民币','万元')
+            agrees=normalize(value.removesuffix('（后续披露）'))==normalize(source_value)
+        elif field in {'成立日期','核准日期'} and source_value:
+            agrees=_registry_value_key('成立日期',value)==_registry_value_key('成立日期',source_value)
+        elif field=='参保人数' and source_value:
+            counts=re.fullmatch(r'([\d,]+)人?（另有分支机构参保([\d,]+)人）',value)
+            agrees=(counts[1].replace(',','')==source_value and
+                    counts[2].replace(',','')==fields.get('分支机构参保人数')) if counts else value.removesuffix('人')==source_value
+        else:
+            agrees=bool(source_value and compact(value)==compact(source_value))
+        if not agrees:
+            return match[0]
+        if includes_citation:
+            # A provider-labelled note previously inherited every citation from its table.
+            # Preserve separately labelled and historical notes as written.
+            pattern=r'(?:(?<=<br>)|^)企查查平台记录[ \t]*(?:\[E-[0-9A-F]{12}\])+'
+            def replace_platform(citations):
+                return proof if sid in cited_evidence_ids(citations[0]) else citations[0]
+            updated=re.sub(pattern,replace_platform,note)
+            return f"| {match['label']} | {value} | {updated} |" if updated!=note else match[0]
+        if field=='成立日期' and re.search(r'\d{4}年\d{1,2}月\d{1,2}日',note):
+            # Preserve a separate event only when the issuer filing names and dates it.
+            from .company_evidence import document_pages
+            dated=re.search(r'(\d{4}年\d{1,2}月\d{1,2}日)',note)
+            annual_date=dated[1]
+            subject=match_compact(target)
+            for source in sources:
+                if not _primary_filing(source,target):
+                    continue
+                for page in document_pages(source):
+                    pattern=re.escape(subject)+r'[^。]{0,120}?于'+re.escape(annual_date)+r'[^。]{0,40}?注册成立的股份有限公司'
+                    if re.search(pattern,match_compact(page['text'])):
+                        return (f"| {match['label']} | {source_value} | {proof}<br>"
+                                f"发行人另披露于{annual_date}注册成立为股份有限公司"
+                                f"（PDF 第 {page['page']} 页）[{evidence_id(source)}] |")
+            return match[0]
+        if '历史变更' in note:
+            history=note[note.index('历史变更'):]
+            return f"| {match['label']} | {source_value} | {proof}<br>{history}（需另核） |"
+        return f"| {match['label']} | {source_value} | {proof} |"
+
+    rows=re.sub(r'(?m)^\|\s*(?P<label>[^|\n]+?)\s*\|\s*(?P<value>[^|\n]+?)\s*\|\s*(?P<note>[^|\n]*?)\s*\|[ \t]*$',
+                bind,rows)
+    if fields.get('登记状态') and re.fullmatch(r'\d{4}-\d{2}-\d{2}',observed):
+        rows=re.sub(
+            r'(?m)^(\d+\. \*\*时间口径\*\*：)企查查记录的核准日期为(20\d{2}-\d{2}-\d{2})，'
+            r'晚于[^。\n]+。鉴于研究截止时间为[^。\n]+'
+            r'(?:该日期为本次取得的平台记录所列核准日期|该核准日期代表了最新的工商备案状态)，'
+            r'且核心字段[^。\n]+未发现重大变更冲突[ \t]*。',
+            lambda match: (f'{match[1]}{proof}所列核准日期为{match[2]}。对应的登记事项及办结日仍待登记原件确认。'
+                           if match[2]==fields.get('核准日期') else match[0]),
+            rows,
+        )
+        rows=re.sub(
+            r'(?m)^(?P<label>\d+\. \*\*登记状态判定\*\*：)[^\n]*?发行债券[^\n]*?'
+            r'(?:可确认|可认定)为有效存续状态。$',
+            lambda match: f'{match["label"]}{proof}列示为{fields["登记状态"]}。登记状态按该查询时点引用。',
+            rows,
+        )
+    return section[:start.end()]+rows+section[end:]
 
 
 def read_fields(content: str, target: str=''):
@@ -541,7 +652,7 @@ def _cell(value):
 
 
 def refs(record):
-    return ''.join(f'[{eid}]' for eid in dict.fromkeys(record['evidence_ids']))
+    return ''.join(f'[{eid}]' for eid in dict.fromkeys(record.get('evidence_ids') or ()))
 
 
 def combined_refs(records):

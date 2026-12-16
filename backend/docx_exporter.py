@@ -86,9 +86,112 @@ def _esc(text: str) -> str:
 # or explanatory text.  A generic non-whitespace match made that explanation
 # part of the Word hyperlink.
 _URL_RE = re.compile(r"https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*", flags=re.I)
-_MARKDOWN_LINK_PATTERN = r'\[((?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])+)\]\((https?://[^)\s]+)\)'
+_REPORT_ATTACHMENT_LINK = r'(?:evidence-annex|reader-excerpts)\.html'
+_MARKDOWN_LINK_TARGET = r'(?:https?://[^)\s]+|' + _REPORT_ATTACHMENT_LINK + r')'
+_MARKDOWN_LINK_PATTERN = r'\[((?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])+)\]\((' + _MARKDOWN_LINK_TARGET + r')\)'
 _LINK_OR_URL_RE = re.compile(_MARKDOWN_LINK_PATTERN + '|' + _URL_RE.pattern, flags=re.I)
 _EVIDENCE_ID_RE = re.compile(r"\bE-[A-Z0-9-]{6,}\b", flags=re.I)
+_COMPANY_ALIAS_ID = r'I-[0-9A-F]{16}'
+_COMPANY_CITATION_RE = re.compile(rf'{_EVIDENCE_ID_RE.pattern}|\b{_COMPANY_ALIAS_ID}\b', flags=re.I)
+_COMPANY_ALIAS_HEADERS = ['章内编号', '引用章节', '对应原件编号']
+_COMPANY_SOURCE_HEADERS = {'来源', '出处', '数据来源', '证据编号', '资料来源', '原件',
+                           '依据来源', '依据条款', '来源文件', '来源依据', '数据来源与备注', '引用'}
+_COMPANY_PDF_PAGE = re.compile(
+    r'(?:PDF[ \t]*第[ \t]*|物理页[ \t]*)(?P<pages>[1-9]\d{0,3}(?:[ \t]*(?:、|[-–—至])[ \t]*[1-9]\d{0,3})*)(?:[ \t]*页)?'
+    r'(?=[ \t）)。；，、:：]*[\[［](?P<evidence_id>E-[A-Z0-9-]{6,})[\]］]'
+    r'(?![ \t]*[\[［]E-))', re.I,
+)
+
+
+def _link_company_pdf_pages(lines):
+    """Link explicit physical pages when the citation identifies one PDF."""
+    source_rows = {}
+    source_section = False
+    for line in lines:
+        if re.match(r'^##\s*\d+[.、．]', line):
+            source_section = bool(re.match(r'^##\s*13[.、．]', line))
+        if not source_section:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        if len(cells) != 4 or not _EVIDENCE_ID_RE.fullmatch(cells[0]):
+            continue
+        urls = [_normalize_url(match[0]) for match in _URL_RE.finditer(cells[3])]
+        source_rows.setdefault(cells[0].upper(), []).append(urls)
+    pdf_urls = {eid: urls[0][0].split('#', 1)[0] for eid, urls in source_rows.items()
+                if len(urls) == 1 and len(urls[0]) == 1
+                and re.search(r'\.pdf(?:[?#]|$)', urls[0][0], re.I)}
+
+    def page_link(match):
+        url = pdf_urls.get(match['evidence_id'].upper())
+        if not url:
+            return match[0]
+        pages = match['pages']
+        if pages.isdigit():
+            return f'[{match[0]}]({url}#page={pages})'
+        links = re.sub(r'\d+',lambda page:f'[{page[0]}]({url}#page={page[0]})',pages)
+        return match[0].replace(pages,links,1)
+
+    return [_COMPANY_PDF_PAGE.sub(page_link, line) for line in lines]
+
+
+def _company_citation_ids(text):
+    text = _normalize_inline_breaks(text)
+    matches = list(dict.fromkeys(citation.upper() for citation in _COMPANY_CITATION_RE.findall(text)))
+    return [] if re.sub(r'[\s\[\]［］,，、;；/]+','',_COMPANY_CITATION_RE.sub('',text)) else matches
+
+
+_COMPANY_SOURCE_NOTE = re.compile(r'(?:\s*\[(?:E-[A-Z0-9-]{6,}|I-[A-F0-9]{16})\])+\s*', re.I)
+
+
+def _company_source_note_at(lines, start):
+    parts = []
+    index = start
+    while index < len(lines):
+        line = lines[index].strip()
+        if line:
+            if not _COMPANY_SOURCE_NOTE.fullmatch(line):
+                break
+            parts.append(line)
+        index += 1
+    return ' '.join(parts), index
+
+
+def _company_citation_cell(text, evidence_bookmarks, *, inline=False):
+    """Shorten pure citation cells while preserving each full index destination."""
+    matches = _company_citation_ids(text)
+    if any(citation not in evidence_bookmarks for citation in matches):
+        return ''
+    labels=[]
+    for index,citation in enumerate(matches,1):
+        bookmark=evidence_bookmarks[citation][1]
+        label='来源' if len(matches)==1 else f'来源{index}'
+        labels.append(f'<w:hyperlink w:anchor="{bookmark}" w:tooltip="{citation}" w:history="1">'
+                      '<w:r><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/><w:sz w:val="18"/></w:rPr>'
+                      f'<w:t>{label}</w:t></w:r></w:hyperlink>')
+    separator = '<w:r><w:t xml:space="preserve"> · </w:t></w:r>' if inline else '<w:r><w:br/></w:r>'
+    return separator.join(labels)
+
+
+def _company_citation_aliases(lines, originals):
+    alias_rows = {}
+    in_alias_table = False
+    for line in lines:
+        if not line.lstrip().startswith('|'):
+            in_alias_table = False
+            continue
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        if cells == _COMPANY_ALIAS_HEADERS:
+            in_alias_table = True
+        elif in_alias_table and len(cells) == 3 and re.fullmatch(_COMPANY_ALIAS_ID, cells[0], re.I):
+            alias_rows.setdefault(cells[0].upper(), []).append(cells[2])
+    resolved = {}
+    for alias, targets in alias_rows.items():
+        if len(targets) != 1:
+            continue
+        sources = tuple(re.split(r'\s*、\s*', targets[0].upper()))
+        if set(sources) <= originals:
+            resolved[alias] = sources
+    return resolved
 
 
 def _normalize_url(url: str) -> str:
@@ -102,23 +205,29 @@ def _plain_runs(
     evidence_bookmarks: dict[str, tuple[int, str]] | None = None,
     suppress_evidence_links: bool = False,
     monospace_evidence_ids: bool = False,
+    short_citations: bool = False,
 ) -> str:
-    """Render text runs and link company E-IDs to chapter 13 bookmarks."""
+    """Render citations and link them to their source index entries."""
     body: list[str] = []
     cursor = 0
-    for match in _EVIDENCE_ID_RE.finditer(text or ""):
-        if match.start() > cursor:
-            body.append(_text_runs(text[cursor:match.start()], bold_xml))
+    citation_re = _COMPANY_CITATION_RE if evidence_bookmarks else _EVIDENCE_ID_RE
+    for match in citation_re.finditer(text or ""):
         evidence_id = match.group(0).upper()
         bookmark = (evidence_bookmarks or {}).get(evidence_id)
+        if evidence_id.startswith('I-') and not bookmark:
+            continue
+        if match.start() > cursor:
+            body.append(_text_runs(text[cursor:match.start()], bold_xml))
+        short_link=short_citations and bookmark and not suppress_evidence_links
         run = (
             f'<w:r><w:rPr>{bold_xml}<w:rFonts w:ascii="{"Consolas" if monospace_evidence_ids else "Microsoft YaHei"}" w:eastAsia="Microsoft YaHei"/>'
             + ('<w:sz w:val="20"/>' if monospace_evidence_ids else '')
             + ('<w:color w:val="0563C1"/><w:u w:val="single"/>' if bookmark and not suppress_evidence_links else '')
-            + f'</w:rPr><w:t xml:space="preserve">{_esc(match.group(0))}</w:t></w:r>'
+            + f'</w:rPr><w:t xml:space="preserve">{_esc("来源" if short_link else match.group(0))}</w:t></w:r>'
         )
         if bookmark and not suppress_evidence_links:
-            run = f'<w:hyperlink w:anchor="{bookmark[1]}" w:history="1">{run}</w:hyperlink>'
+            tooltip=f' w:tooltip="{evidence_id}"' if short_link else ''
+            run = f'<w:hyperlink w:anchor="{bookmark[1]}"{tooltip} w:history="1">{run}</w:hyperlink>'
         body.append(run)
         cursor = match.end()
     if cursor < len(text or ""):
@@ -141,6 +250,7 @@ def _run(
     suppress_evidence_links: bool = False,
     compact_url_labels: bool = False,
     monospace_evidence_ids: bool = False,
+    short_citations: bool = False,
 ) -> str:
     bold_xml = "<w:b/>" if bold else ""
     body = []
@@ -154,7 +264,7 @@ def _run(
         label = re.sub(r'\\([\[\]\\])', r'\1', match.group(1)) if markdown_link else url
         label = re.sub(r'\s+', ' ', label).strip()
         if match.start() > cursor:
-            body.append(_plain_runs(text[cursor:match.start()], bold_xml, evidence_bookmarks, suppress_evidence_links, monospace_evidence_ids))
+            body.append(_plain_runs(text[cursor:match.start()], bold_xml, evidence_bookmarks, suppress_evidence_links, monospace_evidence_ids, short_citations))
         if url:
             if hyperlink_id:
                 rid = hyperlink_id(url)
@@ -169,7 +279,7 @@ def _run(
                 body.append(_text_runs(url, bold_xml))
         cursor = match.end() if markdown_link else match.start() + len(url)
     if cursor < len(text):
-        body.append(_plain_runs(text[cursor:], bold_xml, evidence_bookmarks, suppress_evidence_links, monospace_evidence_ids))
+        body.append(_plain_runs(text[cursor:], bold_xml, evidence_bookmarks, suppress_evidence_links, monospace_evidence_ids, short_citations))
     return "".join(body) or f'<w:r><w:rPr>{bold_xml}</w:rPr><w:t/></w:r>'
 
 
@@ -184,12 +294,15 @@ def _normalize_inline_breaks(text: str) -> str:
 
 def _clean_inline_markdown(text: str, preserve_links: bool = False) -> str:
     text = _normalize_inline_breaks(text)
+    text = text.replace('\uf06c','•')  # Wingdings bullet extracted as a private-use character.
     text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)",
-                  lambda m: m[0] if preserve_links and m[2].startswith(('https://', 'http://')) else m[1], text)
+                  lambda m: m[0] if preserve_links and re.fullmatch(_MARKDOWN_LINK_TARGET, m[2], re.I)
+                  else m[1], text)
     text = re.sub(r"^\s*>\s*", "", text)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = text.replace("**", "").replace("__", "")
+    text = re.sub(r"(?m)^([ \t]*)\*((?!\s)[^*\n]*?[^*\s])\*(?=[ \t]*$)", r"\1\2", text)
     return text.strip()
 
 
@@ -221,6 +334,10 @@ def _company_source_cell(text: str, column: int) -> str:
     return text
 
 
+_COMPANY_CASE_HEADERS = ['事项','当事人与角色','金额及性质','裁判或处理进展','执行或实际履行','来源']
+_COMPANY_REGISTRY_HEADERS = ['字段','登记记录','来源']
+
+
 def _table(
     rows: list[list[str]],
     hyperlink_id: Callable[[str], str] | None = None,
@@ -228,6 +345,8 @@ def _table(
     company: bool = False,
     person: bool = False,
     industry: bool = False,
+    last_row_with_next: bool = False,
+    header_with_first_row: bool = False,
 ) -> str:
     if not rows:
         return ""
@@ -238,6 +357,30 @@ def _table(
         ['证据编号','支持章节','来源与关键摘要','台账定位'],
         ['证据编号','支持章节','来源标题','台账定位']]
     compact_caption_source=company and rows[0]==['证据编号','支持章节','来源标题','台账定位']
+    company_alias_table=company and rows[0]==_COMPANY_ALIAS_HEADERS
+    company_case_table=company and rows[0]==_COMPANY_CASE_HEADERS
+    company_organization_table=company and rows[0]==['业务范围','披露的组织与服务安排','期间及原件']
+    company_contract_table=(company and width==4 and rows[0][:2]==['划分口径','项目']
+                            and re.fullmatch(r'20\d{2}年收入（元）',rows[0][2])
+                            and rows[0][3]==rows[0][2].replace('收入','成本'))
+    company_annual_trend_table=(company and width==5 and rows[0][:2]==['年度','营业收入']
+                               and rows[0][2] in {'归母净利润','净利润'}
+                               and rows[0][3:]==['经营活动现金流量净额','年报来源'])
+    company_entity_amounts=(company and rows[0]==['主体/板块','会计期间、币种及单位','营业收入','营业成本','净利润','经营活动现金流净额'])
+    company_entity_scope=(company and rows[0]==['主体/板块','会计期间','合并范围或持股关系','关键经营事实及口径'])
+    company_operating_comparison=(company and width==7 and rows[0][:2]==['核验维度','具体指标/事项']
+                                  and re.fullmatch(r'20\d{2}年度数值/状态',rows[0][2])
+                                  and rows[0][3:]==['上年同期数值/状态','变动情况','口径说明（期间、币种、范围）','证据编号'])
+    # Short report tables read as one unit. Let longer tables flow over pages.
+    keep_table_together=(company and not compact_source and not company_alias_table
+                         and width<=4 and len(rows)<=6
+                         and all(len(_clean_inline_markdown(str(cell)))<=38 for row in rows for cell in row))
+    if company_annual_trend_table and len(rows)<=6:
+        keep_table_together=all(len(_clean_inline_markdown(str(cell)))<=65 for row in rows for cell in row)
+    if company_contract_table and len(rows)<=9:
+        keep_table_together=all(len(_clean_inline_markdown(str(cell)))<=38 for row in rows for cell in row)
+    if company_organization_table and len(rows)<=7:
+        keep_table_together=all(len(_clean_inline_markdown(str(cell)))<=90 for row in rows for cell in row)
     cell_vertical_margin='40' if compact_caption_source else '90'
     industry_source = not company and rows[0] == ['证据编号及支持章节', '原始来源与发布日期', '定位识别']
     widths=[col_width]*width
@@ -270,8 +413,38 @@ def _table(
     if company or person:
         if person and rows[0] == ['证据编号','来源文件或网页','原始定位','工具/平台与等级','事件/采集时间','支持章节']:weights=[17,31,13,12,19,8]
         elif compact_source:weights=[22,10,53,15]
+        elif company_case_table:weights=[20,18,28,15,10,9]
+        elif company and rows[0]==['事件日期','监管机构','被警示方','警示事由','措施及公司所述整改','来源']:
+            weights=[16,11,12,27,25,9]
+        elif company_organization_table:weights=[17,49,34]
+        elif company_contract_table:weights=[16,36,24,24]
+        elif company_annual_trend_table:weights=[12,19,19,23,27]
+        elif company_entity_amounts:weights=[15,14,18,18,17,18]
+        elif company_entity_scope:weights=[18,12,25,45]
+        elif company and rows[0]==['主体名称','角色','持股数量（股）','占总股本','累计质押（股）','占各自持股']:
+            weights=[20,13,19,12,19,17]
+        elif (company and width==9 and rows[0][:2]==['姓名','职务']
+              and '年初持有股票期权数量' in rows[0][2] and '期末持有限制性股票数量' in rows[0][-1]):
+            weights=[8,11,14,10,10,10,10,13,14]
+        elif (company and width==7 and rows[0][:2]==['核验维度','具体指标/事项']
+              and all(re.fullmatch(r'20\d{2}年度/年末数值或状态',label) for label in rows[0][2:5])
+              and rows[0][5:]==['会计期间与口径说明','数据来源']):
+            weights=[8,10,17,17,17,19,12]
+        elif company_operating_comparison:weights=[9,12,19,19,12,18,11]
+        elif (company and width==6 and rows[0][:2]==['核验维度','关键指标/事实']
+              and re.fullmatch(r'数值/状态 \(20\d{2}年度\)',rows[0][2])
+              and rows[0][3:]==['比较数/变动','口径说明 (期间/币种/范围)','证据编号']):
+            weights=[10,16,20,21,25,8]
+        elif (company and width==6 and rows[0][0]=='具体指标/事项' and rows[0][-1]=='口径与备注'
+              and re.fullmatch(r'20\d{2}年1-3月',rows[0][1])
+              and all(re.fullmatch(r'20\d{2}年度',label) for label in rows[0][2:5])):
+            weights=[16,16,16,16,16,20]
         elif rows[0]==['姓名','职务／披露时点','履历要点（公司自述）','出处']:weights=[10,18,50,22]
-        elif rows[0]==['字段','登记记录','来源']:weights=[22,53,25]
+        elif rows[0]==_COMPANY_REGISTRY_HEADERS:weights=[19,45,36]
+        elif company and rows[0]==['项目','内容/状态','有效期/时点','依据来源及说明']:
+            weights=[14,32,20,34]
+        elif company and rows[0]==['关系起点','关系终点','原文关系','适用时点','出处']:
+            weights=[25,26,13,17,19]
         else:
             # Give long evidence prose space without devoting the same width
             # to a two-character name or a short numeric column. Use typical
@@ -284,6 +457,7 @@ def _table(
         widths=[int(table_width*w/sum(weights)) for w in weights]
         widths[-1]+=table_width-sum(widths)
     grid = "".join(f'<w:gridCol w:w="{value}"/>' for value in widths)
+    horizontal_margin='85' if company_entity_amounts or company_operating_comparison else '120'
     xml = [
         f'<w:tbl><w:tblPr><w:tblW w:w="{table_width}" w:type="dxa"/>'
         '<w:tblInd w:w="0" w:type="dxa"/>'
@@ -294,12 +468,15 @@ def _table(
         '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>'
         '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tblBorders>'
         '<w:tblLayout w:type="fixed"/>'
-        f'<w:tblCellMar><w:top w:w="{cell_vertical_margin}" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="{cell_vertical_margin}" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr>'
+        f'<w:tblCellMar><w:top w:w="{cell_vertical_margin}" w:type="dxa"/><w:left w:w="{horizontal_margin}" w:type="dxa"/><w:bottom w:w="{cell_vertical_margin}" w:type="dxa"/><w:right w:w="{horizontal_margin}" w:type="dxa"/></w:tblCellMar></w:tblPr>'
         f'<w:tblGrid>{grid}</w:tblGrid>',
     ]
     for ridx, row in enumerate(rows):
         row_props = '<w:tblHeader/>' if ridx == 0 else ''
-        if (company or person) and max((len(_clean_inline_markdown(str(cell))) for cell in row), default=0) <= 160:
+        max_chars=max((len(_clean_inline_markdown(str(cell))) for cell in row),default=0)
+        case_row_fits=(company_case_table and max_chars<=380
+                       and all(len(re.findall(r'<br\s*/?>',str(cell),re.I))<=8 for cell in row))
+        if (company or person) and (max_chars<=160 or case_row_fits):
             row_props += '<w:cantSplit/>'
         elif industry and rows[0] in (
                 ['优先级','核验事项','下一步与完成条件'], ['优先级','本轮待解决问题','完成条件']
@@ -311,6 +488,9 @@ def _table(
         elif not company and not person and (ridx == 0 or max((len(str(cell)) for cell in row), default=0) <= 80):
             row_props += '<w:cantSplit/>'
         xml.append('<w:tr>' + ('<w:trPr>' + row_props + '</w:trPr>' if row_props else ''))
+        keep_with_next=(ridx==0 and (header_with_first_row or company_case_table)
+                        or ridx<len(rows)-1 and keep_table_together
+                        or ridx==len(rows)-1 and last_row_with_next)
         padded = row + [""] * (width - len(row))
         for cidx, cell in enumerate(padded):
             if not company and not person and ridx > 0:
@@ -327,10 +507,13 @@ def _table(
             long_row = max((len(str(value)) for value in row), default=0) > 80
             v_align = '<w:vAlign w:val="top"/>' if company or person or long_row else '<w:vAlign w:val="center"/>'
             evidence_id = str(cell or "").strip().upper()
-            bookmark = (evidence_bookmarks or {}).get(evidence_id) if ridx > 0 and cidx == 0 else None
+            bookmark = (evidence_bookmarks or {}).get(evidence_id) if ridx > 0 and cidx == 0 and (
+                company_alias_table or not evidence_id.startswith('I-')) else None
+            compact_citations = (company and ridx>0 and cidx<len(rows[0]) and not (company_alias_table or compact_source)
+                                 and rows[0][cidx] in _COMPANY_SOURCE_HEADERS)
             xml.append(
                 f"<w:tc><w:tcPr><w:tcW w:w=\"{widths[cidx]}\" w:type=\"dxa\"/>{shade}{v_align}</w:tcPr>"
-                f"{_paragraph(cell, style='CompanySource' if compact_caption_source else 'CompanyTable' if company else 'PersonTable' if person else 'TableText', hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, bookmark=bookmark, suppress_evidence_links=bool(bookmark), compact_url_labels=bool(compact_source and ridx>0 and cidx==3 or person and ridx>0 and rows[0][cidx]=='原始定位'), monospace_evidence_ids=bool(industry_source and ridx>0), bold=ridx == 0, keep_next=bool(industry and ridx==0))}</w:tc>"
+                f"{_paragraph(cell, style='CompanySource' if compact_caption_source else 'CompanyTable' if company else 'PersonTable' if person else 'TableText', hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, bookmark=bookmark, suppress_evidence_links=bool(bookmark), compact_url_labels=bool(compact_source and ridx>0 and cidx==3 or person and ridx>0 and rows[0][cidx]=='原始定位'), monospace_evidence_ids=bool(industry_source and ridx>0), compact_citation_cell=compact_citations, short_citations=bool(company and ridx>0 and cidx==2 and rows[0]==_COMPANY_REGISTRY_HEADERS), keep_next=keep_with_next or bool(industry and ridx==0), bold=ridx == 0)}</w:tc>"
             )
         xml.append("</w:tr>")
     xml.append("</w:tbl>")
@@ -347,27 +530,35 @@ def _paragraph(
     suppress_evidence_links: bool = False,
     compact_url_labels: bool = False,
     monospace_evidence_ids: bool = False,
+    compact_citation_cell: bool = False,
+    compact_source_note: bool = False,
+    short_citations: bool = False,
     keep_next: bool = False,
     keep_lines: bool = False,
     bold: bool = False,
+    page_break_before: bool = False,
 ) -> str:
     style_xml = f'<w:pStyle w:val="{style}"/>' if style else ""
     indent_xml = '<w:ind w:left="420" w:hanging="220"/>' if bullet else ""
     prefix = "- " if bullet else ""
     bookmark_start = f'<w:bookmarkStart w:id="{bookmark[0]}" w:name="{bookmark[1]}"/>' if bookmark else ""
     bookmark_end = f'<w:bookmarkEnd w:id="{bookmark[0]}"/>' if bookmark else ""
-    runs = _run(
+    compact_runs = (_company_citation_cell(text, evidence_bookmarks or {}, inline=compact_source_note)
+                    if compact_citation_cell or compact_source_note else '')
+    runs = compact_runs or _run(
         prefix + _clean_inline_markdown(re.sub(r'^原始链接\s*→\s*','',text) if compact_url_labels else text, preserve_links=True),
         hyperlink_id=hyperlink_id,
         evidence_bookmarks=evidence_bookmarks,
         suppress_evidence_links=suppress_evidence_links,
         compact_url_labels=compact_url_labels,
         monospace_evidence_ids=monospace_evidence_ids,
+        short_citations=short_citations,
         bold=bold,
     )
     after='0' if style=='CompanySource' else '60' if style in {'CompanyTable', 'TableText', 'PersonTable', 'PersonQuote'} else '120'
     keep_xml=('<w:keepNext/>' if keep_next else '')+('<w:keepLines/>' if keep_next or keep_lines else '')
-    return f"<w:p><w:pPr>{style_xml}{indent_xml}{keep_xml}<w:spacing w:after=\"{after}\"/></w:pPr>{bookmark_start}{runs}{bookmark_end}</w:p>"
+    page_break_xml='<w:pageBreakBefore/>' if page_break_before else ''
+    return f"<w:p><w:pPr>{style_xml}{indent_xml}{keep_xml}{page_break_xml}<w:spacing w:after=\"{after}\"/></w:pPr>{bookmark_start}{runs}{bookmark_end}</w:p>"
 
 
 def _is_separator_row(line: str) -> bool:
@@ -383,6 +574,7 @@ def _parse_table(
     company: bool = False,
     person: bool = False,
     industry: bool = False,
+    company_chapter: int | None = None,
 ) -> tuple[str, int]:
     rows: list[list[str]] = []
     i = start
@@ -395,7 +587,19 @@ def _parse_table(
                 cells = cells[:width-1] + [' / '.join(c for c in cells[width-1:] if c)]
             rows.append(cells)
         i += 1
-    return _table(rows, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, company=company, person=person, industry=industry), i
+    next_content=next((index for index in range(i,len(lines)) if lines[index].strip()),len(lines)) if company else len(lines)
+    following=lines[next_content].strip() if next_content<len(lines) else ''
+    caption=bool(re.match(r'^表格来源(?:[（(][^）)]{1,80}[）)])?[：:]',following)
+                 or (company_chapter in range(1, 13) and _COMPANY_SOURCE_NOTE.fullmatch(following)))
+    previous=next((line.strip() for line in reversed(lines[:start]) if line.strip()),'') if company else ''
+    xml=_table(rows, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, company=company,
+               person=person, industry=industry,last_row_with_next=caption,
+               header_with_first_row=company and (company_chapter==6 or previous=='<!-- reviewed-case-table -->'))
+    if (company and rows and rows[0]==_COMPANY_CASE_HEADERS and next_content+1<len(lines)
+            and '|' in following and _is_separator_row(lines[next_content+1])):
+        # Separate two different grids without inserting a visible paragraph or a page break.
+        xml+='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="140" w:lineRule="exact"/></w:pPr></w:p>'
+    return xml,i
 
 
 def _image_payload(target: str) -> tuple[bytes, str] | None:
@@ -578,8 +782,15 @@ def markdown_to_docx_bytes(
     document_kind: str = 'report',
     research_subject: str = '',
 ) -> bytes:
-    lines = (markdown or "").replace("\r\n", "\n").split("\n")
-    company_claim_index = bool(re.search(r"(?m)^##\s*13[.、．]\s*信息来源（自动生成审计索引）", markdown or ""))
+    markdown=re.sub(r'(?m)^<!-- company-(?:(?:governance-graphs|chapter-gaps):(?:start|end)|gap-search-receipts:[0-9a-f]{64}) -->\s*$', '',markdown or '')
+    company_claim_index = document_kind=='company_report' or bool(re.search(r"(?m)^##\s*13[.、．]\s*信息来源（自动生成审计索引）", markdown or ""))
+    if company_claim_index:
+        from report_agents.company_reader_format import strip_legacy_diagrams
+        markdown=strip_legacy_diagrams(markdown)
+        markdown=re.sub(r'(?m)^\s*<!-- optional-visual -->[ \t]*$', '', markdown)
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    if company_claim_index:
+        lines = _link_company_pdf_pages(lines)
     person_claim_index = bool(re.search(r"(?m)^##\s*14[.、．]\s*信息来源（正文实际引用索引）", markdown or ""))
     indexed_evidence_ids = sorted(set(
         match.group(1).upper()
@@ -587,9 +798,15 @@ def markdown_to_docx_bytes(
         for match in [re.match(r"^\|\s*(E-[A-Z0-9-]{6,})\s*\|", line.strip(), flags=re.I)]
         if match
     )) if company_claim_index or person_claim_index else []
+    aliases = _company_citation_aliases(lines, set(indexed_evidence_ids)) if company_claim_index else {}
+    indexed_evidence_ids.extend(aliases)
     evidence_bookmarks = {
         evidence_id: (1000 + index, "evidence_" + re.sub(r"[^A-Za-z0-9_]", "_", evidence_id))
         for index, evidence_id in enumerate(indexed_evidence_ids)
+    }
+    table_bookmarks = {
+        **evidence_bookmarks,
+        **{alias: evidence_bookmarks[sources[0]] for alias,sources in aliases.items() if len(sources) == 1},
     }
     outline_map = _outline_subheading_map(outline)
     headings = _collect_headings(lines, outline=outline)
@@ -659,8 +876,16 @@ def markdown_to_docx_bytes(
         if not line:
             i += 1
             continue
+        if company_claim_index and line=='<!-- reviewed-case-table -->':
+            i += 1
+            continue
         if re.fullmatch(r"[-*_]{3,}", line):
             i += 1
+            continue
+        if company_claim_index and current_chapter in range(1, 13) and _COMPANY_SOURCE_NOTE.fullmatch(line):
+            citation_note, i = _company_source_note_at(lines, i)
+            body.append(_paragraph(citation_note, style='CompanySource', evidence_bookmarks=table_bookmarks,
+                                   compact_source_note=True, keep_lines=True))
             continue
         image = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", line)
         if image:
@@ -668,6 +893,9 @@ def markdown_to_docx_bytes(
             payload = _image_payload(image.group(2))
             if payload:
                 data, mime = payload
+                if company_claim_index and mime=='image/svg+xml' and alt in {'股权控制路径','交叉任职形成的股东关联'}:
+                    from report_agents.company_control_graph import office_ownership_colors
+                    data=office_ownership_colors(data)
                 ext = (mimetypes.guess_extension(mime) or ".png").lstrip(".").replace("jpe", "jpg")
                 rid = f"rId{len(relationships) + 1}"
                 media_name = f"image{len(media) + 1}.{ext}"
@@ -684,7 +912,10 @@ def markdown_to_docx_bytes(
             i += 1
             continue
         if "|" in line and i + 1 < len(lines) and _is_separator_row(lines[i + 1]):
-            table_xml, i = _parse_table(lines, i, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, company=company_claim_index, person=person_claim_index, industry=document_kind.startswith('industry_'))
+            bookmarks = table_bookmarks if company_claim_index and current_chapter not in {None, 13} else evidence_bookmarks
+            table_xml, i = _parse_table(lines, i, hyperlink_id=hyperlink_id, evidence_bookmarks=bookmarks,
+                                        company=company_claim_index, person=person_claim_index,
+                                        industry=document_kind.startswith('industry_'),company_chapter=current_chapter)
             body.append(table_xml)
             continue
         heading = re.match(r"^(#{1,6})\s*(.*)$", line)
@@ -710,9 +941,14 @@ def markdown_to_docx_bytes(
                         style = "Heading2"
                     else:
                         style = "SectionHeading"
+            # LibreOffice can omit a long alias grid when it starts under
+            # the last page of the source grid. Start its heading on a new page.
+            start_alias_index = (company_claim_index and current_chapter==13
+                                 and text=='章内证据编号对照' and len(aliases)>24)
             body.append(_paragraph(text, style=style, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks,
                                    bookmark=chapter_bookmarks.get(text) if chapter_bookmarks and level==2 else None,
-                                   keep_next=company_claim_index or person_claim_index or document_kind.startswith('industry_')))
+                                   keep_next=company_claim_index or person_claim_index or document_kind.startswith('industry_'),
+                                   page_break_before=start_alias_index))
             i += 1
             continue
         quote = re.match(r"^>\s*(.*)$", line)
@@ -726,18 +962,28 @@ def markdown_to_docx_bytes(
             body.append(_paragraph(line, style='PersonEvidenceLabel', hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, keep_next=True))
             i += 1
             continue
+        following=next((value.strip() for value in lines[i+1:] if value.strip()),'')
+        source_note_follows=bool(company_claim_index and current_chapter in range(1, 13)
+                                 and _COMPANY_SOURCE_NOTE.fullmatch(following))
         bullet = re.match(r"^[-*]\s+(.*)$", line)
         if bullet:
-            body.append(_paragraph(bullet.group(1), bullet=True, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, keep_lines=company_claim_index))
+            body.append(_paragraph(bullet.group(1), bullet=True, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks,
+                                   keep_lines=company_claim_index,keep_next=source_note_follows))
             i += 1
             continue
         numbered = re.match(r"^\d+[.)、]\s*(.*)$", line)
         if numbered:
-            body.append(_paragraph(line, bullet=True, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, keep_lines=company_claim_index))
+            body.append(_paragraph(line, bullet=True, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks,
+                                   keep_lines=company_claim_index,keep_next=source_note_follows))
             i += 1
             continue
-        following=next((value.strip() for value in lines[i+1:] if value.strip()),'')
-        preface=(company_claim_index or document_kind.startswith('industry_')) and (following.startswith('|') or (len(line)<=120 and line.endswith(('：',':')) and following.startswith(('- ','* '))))
+        preface=company_claim_index and (
+            source_note_follows or following.startswith('|')
+            or (following and re.fullmatch(r'\*\*(?:\d{1,2}[.)、）]\s+[^*\n]{1,60}|[^*\n]{1,80}[：:])\*\*', line))
+            or (len(line)<=120 and line.endswith(('：',':')) and following.startswith(('- ','* ')))
+            or (following.startswith('![') and re.fullmatch(r'\*\*[^*\n]+\*\*',line)))
+        if document_kind.startswith('industry_'):
+            preface=(company_claim_index or document_kind.startswith('industry_')) and (following.startswith('|') or (len(line)<=120 and line.endswith(('：',':')) and following.startswith(('- ','* '))))
         body.append(_paragraph(line, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks,
                                keep_lines=company_claim_index,keep_next=preface))
         i += 1

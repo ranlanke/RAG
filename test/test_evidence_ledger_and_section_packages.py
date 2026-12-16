@@ -585,7 +585,7 @@ def test_company_ledger_uses_actual_body_citations_and_allows_cross_chapter_reus
 
     result = workflow._append_report_evidence_index(project, report, json.dumps({"facts": facts}))
 
-    assert "目标主体初筛匹配来源：90" in result
+    assert "目标主体初筛匹配来源90个" in result
     assert "https://noise.example.com" not in result
     assert result.count(f"| {cited_id} |") == 1
     assert "第 2 章" in result
@@ -752,6 +752,41 @@ def test_compact_company_index_keeps_every_citation_url_and_full_audit_without_r
     workflow._validate_delivery_report(project,report)
 
 
+def test_company_delivery_accepts_only_known_markers_and_verified_current_index_counts():
+    from types import SimpleNamespace
+    from report_agents.company_delivery_contract import refresh_company_index_counts
+    from report_agents.company_source_review import evidence_id
+
+    workflow = ResearchWorkflow.__new__(ResearchWorkflow)
+    source_url = 'https://registry.test/company'
+    record = SimpleNamespace(title='登记回执', url='structured://registry/company/1')
+    structured_id = evidence_id(record)
+    project = _project([record], target_type='company')
+    report = _sparse_traceable_company_report(source_url)
+    report = report.replace('处于存续状态。[E-ABC123DEF456]',
+                            f'处于存续状态。[E-ABC123DEF456][E-AAA222BBB333][{structured_id}]')
+    legacy = '> 已纳入章节证据包的唯一来源：1 / 清洗事实库可追溯来源：1。目标主体匹配可用来源：1。'
+    current = (f'| E-AAA222BBB333 | 2 | 同一原件 | 原始链接 → {source_url}?utm_source=archive |\n'
+               f'| {structured_id} | 2 | 登记回执 | 结构化记录 → 登记平台 / 登记回执 |\n\n'
+               '> 本章索引列示1个证据编号，涉及1个规范化来源定位。\n'
+               '> 清洗事实库可追溯来源2个，目标主体初筛匹配来源2个。')
+    # Keep the fixture's two new rows in the original contiguous evidence table.
+    report = report.replace(' |\n\n' + legacy, ' |\n' + current)
+    valid_marker = '\n<!-- company-gap-search-receipts:' + 'a' * 64 + ' -->\n'
+    report = report.replace('## 14.', valid_marker + '\n## 14.')
+    with pytest.raises(RuntimeError, match='来源索引统计与实际条目不一致'):
+        workflow._validate_delivery_report(project, report)
+    refreshed = refresh_company_index_counts(report, project.sources)
+    assert '本章索引列示3个证据编号，涉及2个规范化来源定位。' in refreshed
+    workflow._validate_delivery_report(project, refreshed)
+    for marker in ('<!-- hidden draft text -->', '<!-- optional-visual -->正文', '...[truncated]'):
+        with pytest.raises(RuntimeError, match='正文含截断标记或HTML注释'):
+            workflow._validate_delivery_report(project, refreshed + '\n' + marker)
+    malformed = refreshed.replace('E-AAA222BBB333 | 2', 'E-ABC123DEF456 | 2')
+    with pytest.raises(RuntimeError, match='来源索引统计与实际条目不一致'):
+        workflow._validate_delivery_report(project, malformed)
+
+
 def test_non_scoring_assessment_context_is_indexed_in_each_actual_citing_chapter():
     workflow=ResearchWorkflow.__new__(ResearchWorkflow)
     project=_project([],target_type='company');project.target_name='TargetCo'
@@ -903,8 +938,14 @@ def test_company_agent_does_not_call_model_for_empty_evidence_chapters():
 
     assert calls == []
     assert sum(1 for index in range(1, 15) if f"## {index}." in report) == 14
-    assert "本章尚未取得满足以下评分锚点的公司指标" in report
-    assert "不能据此补造分数" in report
+    from report_agents.company_delivery_contract import split_sections
+    from report_agents.company_assessment import RUBRIC
+
+    assert '按已披露框架计算的公司综合观察分' not in split_sections(report)[12]
+    assert project.company_assessment_diagnostic['presentation'] == 'qualitative_with_unscored_rubric_in_metadata'
+    dimensions = project.company_assessment_package['dimensions']
+    assert [dimension['id'] for dimension in dimensions] == [dimension['id'] for dimension in RUBRIC]
+    assert all(dimension['score'] is None and dimension['anchors'] for dimension in dimensions)
 
 
 # ---------------------------------------------------------------------------

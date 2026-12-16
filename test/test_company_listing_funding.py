@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from report_agents.company_listing_funding import listing_funding_events
+from report_agents.company_listing_funding import debt_funding_events, listing_funding_events
 from report_agents.company_assessment import funding_score
 from test_company_assessment import ROOT, CHILD, src, base, build
 
@@ -90,3 +90,37 @@ def test_two_independent_years_can_score_but_cross_year_overallotment_is_not_a_n
     source,rows=parse(first+'\n'+extra)
     assert len(rows)==1
     assert funding_score({'facts':rows},ROOT,'2026-10-24',{source['url']:source})['score']==3
+
+
+DEBT_QUOTE = ('近日，公司发行了2026年度第一期科技创新债券，发行总额为人民币5亿\n'
+              '元，募集资金已于2026年10月10日到账。')
+
+
+def debt_source(quote=DEBT_QUOTE, owner=ROOT, filing='2026-10-11'):
+    title = owner + '关于科技创新债券发行结果的公告'
+    original = owner+'\n'+title+'\n'+quote
+    return {'title': title, 'url': f'https://static.cninfo.com.cn/finalpage/{filing}/120000.PDF',
+            'content': original,
+            'source_metadata': {'document_pages': [{'page': 1, 'text': original}]}}
+
+
+def test_issuer_bond_result_preserves_gross_and_credit_date_in_default_assessment():
+    first = debt_source()
+    second = debt_source(DEBT_QUOTE.replace('2026', '2025'), filing='2025-10-11')
+    dimension = next(d for d in build(first, second)['dimensions'] if d['id']=='funding')
+    assert dimension['score']==3
+    assert len(dimension['records'])==2
+    latest = next(r for r in dimension['records'] if r['funding_date']=='2026-10-10')
+    assert (latest['value'], latest['unit'], latest['page'])==('5', '亿元', 1)
+    assert latest['evidence_quote'] in first['content'] and latest['original_quote_verified']
+
+
+@pytest.mark.parametrize('source', [
+    debt_source(owner=CHILD),
+    debt_source(DEBT_QUOTE.replace('发行了', '拟发行')),
+    debt_source(DEBT_QUOTE.replace('已于', '预计于')),
+    debt_source(DEBT_QUOTE.replace('10月10日', '10月20日')),
+    debt_source(filing='2026-10-20'),
+])
+def test_issuer_bond_result_excludes_plans_other_issuers_and_post_cutoff(source):
+    assert debt_funding_events(source, ROOT, base(source), '2026-10-14')==[]

@@ -26,6 +26,64 @@ def package(name,*pairs,**kwargs):
     return build_reputation_package({'facts':[p[0] for p in pairs]},name,[p[1] for p in pairs],**kwargs)
 
 
+def test_overseas_scope_reuses_cited_copy_only_when_native_page_agrees():
+    from report_agents.company_reputation import project_overseas_service_scope
+    from report_agents.company_source_review import evidence_id
+
+    name='青禾网络科技有限公司'
+
+    def original(period,url,title,text):
+        _,source=filing(name,text)
+        source.update(url=url,title=title,source_metadata={'document_pages':[
+            {'page':1,'text':name+period},{'page':16,'text':text}]})
+        return source
+
+    dates='https://static.cninfo.com.cn/finalpage/'
+    prior=original('2024年年度报告',dates+'2025-04-10/prior.PDF','2024年报',
+        '截至目前，公司已在40多个国家和地区，累计销售并交付超过1,300家海外大型及中型企业客户，'
+        '其中海外本地客户占60%，中企出海客户占40%。'
+        '海外业务收入同比增长超50%。新设立越南、日本、墨西哥、德国及阿联酋子公司。')
+    annual=original('2025年年度报告',dates+'2026-04-10/annual.PDF','2025年报',
+        '截至报告期末，公司累计服务超1,600家海外大型与中型企业及公共组织客户，'
+        '具备40多个国家及地区交付经验，其中60%为海外本地客户，40%为中企出海客户。')
+    footprint='海外客户数量突破2,300家。形成覆盖40余个国家和地区、辐射100多个国家和地区的全球服务网络。'
+    interim_url=dates+'2026-08-10/interim.PDF'
+    chosen=original('2026年半年度报告',interim_url,'2026年半年度报告',footprint)
+    same_page=original('2026年半年度报告',interim_url,'声称不同标题的同一原件',footprint)
+    conflicting=original('2026年半年度报告',interim_url,'异文',footprint.replace('2,300','3,200'))
+    recap=('* **海外业务规模：** 截至2024年末，公司在40多个国家和地区累计销售并交付超过**1,300家**。\n'
+           '* **最新进展：** 截至2025年/2026年报告期，累计服务超**1,600家**。')
+    expected=project_overseas_service_scope(recap,name,[prior,annual,chosen])
+    assert '客户数量突破2,300家' in expected
+    assert project_overseas_service_scope(recap,name,[prior,annual,same_page,chosen],
+                                           preferred_ids={evidence_id(chosen)})==expected
+    assert project_overseas_service_scope(recap,name,[prior,annual,chosen,conflicting],
+                                           preferred_ids={evidence_id(chosen)})==recap
+
+
+def test_software_engineering_reuses_the_cited_esg_original_across_exchange_copies():
+    from report_agents.company_reputation_ai import project_esg_software_engineering
+    from report_agents.company_source_review import evidence_id
+
+    target = '青禾网络科技有限公司'
+    cover = target+'2025年可持续发展报告\n报告时间范围：2025年1月1日至2025年12月31日'
+    native = ('公司坚持自主创新发展，构建安全可信的软件工程能力，积极建设国家级研发平台、'
+              '导入IPD体系与自建智能化开发管理平台，并通过CMMI5软件能力成熟度最高级别认证。')
+    report = {'url':'https://static.cninfo.com.cn/finalpage/2026-04-18/esg.pdf','title':'青禾2025年可持续发展报告',
+              'source_metadata':{'document_pages':[{'page':1,'text':cover},{'page':35,'text':native}]}}
+    mirror = {**report,'url':'https://www.sse.com.cn/disclosure/2026-04-18/esg.pdf'}
+    statement = ('关于软件工程能力与资质认证，公司在公开表述中称坚持自主创新发展，构建安全可信的软件工程能力，'
+                 '积极建设国家级研发平台、导入IPD体系与自建智能化开发管理平台，并通过CMMI5软件能力成熟度最高级别认证。'
+                 f'该信息出自《{target}2025年年度报告》及相关公开资料，作为公司对自身技术管理体系的陈述予以记录。')
+    cid,mid = evidence_id(report),evidence_id(mirror)
+    cited = statement+f'[{cid}]'
+    projected = project_esg_software_engineering(cited,target,[mirror,report],indexed_ids={cid,mid})
+    assert f'可持续发展报告 PDF 第 35 页）。[{cid}]' in projected
+    assert project_esg_software_engineering(cited,target,[report,mirror],indexed_ids={cid,mid})==projected
+    assert project_esg_software_engineering(statement,target,[report,mirror],indexed_ids={cid,mid})==statement
+    assert project_esg_software_engineering(cited,target,[report,mirror],'2026-04-01')==cited
+
+
 def test_original_research_view_is_attributed_without_invented_market_share_or_peer_table():
     from company_publishers import research_publisher_identity,statistics_publisher_identity
     name='青禾网络科技有限公司';url='https://www.idc.com/resource-center/blog/cloud-study/'
@@ -391,3 +449,33 @@ def test_checked_fifth_chapter_survives_editor_without_unused_citation_padding(m
     chapter=text.split('## 5.')[1].split('## 6.')[0]
     assert '74.88' in chapter and '员工访谈证实' not in chapter and 'FFFFFFFFFFFF' not in chapter
     assert '本章引用证据' not in chapter
+
+
+def test_reader_consolidates_disclosed_ai_practices_without_inferring_market_rank():
+    from report_agents.company_reader_format import reading_projection
+    from report_agents.company_source_review import evidence_id
+
+    target='青禾科技股份有限公司'
+    certificate='ISO/IEC 42001:2023人工智能管理体系国际认证'
+    practices='AI代码辅助生成、异常排查及评审优化'
+    award='2025中国AI智能体百强'
+    annual={'url':'https://static.cninfo.com.cn/annual.pdf','title':target+'年度报告',
+            'content':target+practices+certificate}
+    meeting={'url':'https://static.cninfo.com.cn/meeting.pdf','title':target+'股东会会议资料',
+             'content':target+practices+certificate+award}
+    aid,mid=evidence_id(annual),evidence_id(meeting)
+    original=(f'{target}在人工智能研发赋能方面具备行业领先地位。根据年度报告披露，公司已应用{practices}。'
+              f'公司通过{certificate}。上述信息源自公司官方披露。')
+    recap=(f'{target}在人工智能研发领域具备一定技术积累。根据2026年4月28日披露的董事会文件，'
+           f'公司已应用{practices}。此外，公司通过{certificate}。')
+    next_item=f'在产品认可度方面，同一来源显示，公司产品入选“{award}”榜单。'
+    report=(f'## 5. 业务\n\n{original}\n\n据年度报告披露，公司通过 {certificate}。[{aid}]'
+            f'\n\n公司披露了{practices}。[{mid}]\n\n{recap}\n\n{next_item}'
+            f'\n\n## 13. 来源\n\n| {aid} | 5 | 年报 |\n| {mid} | 5 | 会议资料 |')
+    projected,archive=reading_projection(report,target=target,sources=[annual,meeting])
+    assert archive[5]==[original,recap,next_item]
+    assert '行业领先地位' not in projected
+    assert f'通过 {certificate}。[{aid}]' in projected
+    assert f'公开披露资料[{mid}]显示' in projected and award in projected
+    assert reading_projection(projected,target=target,sources=[annual,meeting])==(projected,{})
+    assert reading_projection(report,target=target,sources=[])==(report,{})

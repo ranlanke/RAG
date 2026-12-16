@@ -1,7 +1,21 @@
 import os
 
+import pytest
+import requests
 import web_search
 from web_search import WebSearchProvider
+
+
+def test_company_bocha_rejects_http_200_quota_error_instead_of_reporting_no_results(monkeypatch):
+    response=requests.Response()
+    response.status_code=200
+    response.encoding='utf-8'
+    response._content='{"code":40301,"msg":"余额不足","data":null}'.encode('utf-8')
+    monkeypatch.setenv('BOCHA_API_KEY','fixture-only')
+    monkeypatch.setattr(web_search.requests,'post',lambda *a,**k:response)
+    with pytest.raises(requests.HTTPError) as error:
+        WebSearchProvider()._search_bocha('样本公司',5,stop_on_failure=True)
+    assert WebSearchProvider._search_failure_reason(error.value)=='quota_exceeded'
 
 
 def test_site_fallback_query_wraps_multiple_domains():

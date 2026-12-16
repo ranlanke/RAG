@@ -66,6 +66,11 @@ def allowed(name):
     if (len(path.parts) == 4 and path.parts[:2] == ('frontend', 'vendor')
             and path.parts[-1] == 'LICENSE'):
         return True
+    if path.parts[:3] == ('frontend', 'vendor', 'knowledge-editor'):
+        if len(path.parts) == 4 and path.name in {'README.md', 'THIRD_PARTY_NOTICES.md'}:
+            return True
+        if len(path.parts) == 5 and path.parts[3] == 'licenses':
+            return path.suffix.lower() == '.md' or path.name.endswith('-LICENSE')
     return len(path.parts) > 1 and path.suffix.lower() in SUFFIXES.get(path.parts[0], set())
 
 

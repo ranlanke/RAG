@@ -10,6 +10,7 @@ from copy import deepcopy
 from urllib.parse import urlsplit
 from collections import Counter, defaultdict
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from .company_diligence import (
@@ -19,10 +20,10 @@ from .company_diligence import (
 from .company_evidence import document_pages, source_body
 from .company_governance import EID, get, refs, _table, cited_evidence_ids, combined_refs
 from .company_judicial import build_judicial_package, displayed_case_key
-from .company_people import build_people_package
+from .company_people import annual_turnover_disclosure, build_people_package
 from .company_financial_statements import fiscal_report_period
 
-VERSION = 'company-risk-register-v5-primary-regulatory-events'
+VERSION = 'company-risk-register-v8-original-governance-context'
 TITLE = '风险核查'
 CATEGORIES = ('组织与管理风险', '业务与运营风险', '行业特殊风险')
 BAD_FETCH = {'failed', 'fetch_timeout', 'invalid_pdf_response', 'blocked_or_challenge',
@@ -463,7 +464,319 @@ def industry_review_questions(industry,entries):
     return rows
 
 
-def build_risk_register(cleaned, target, sources=None, *, industry='', intake=None, query_attempts=None, displayed_judicial=None, event_reviews=None):
+def platform_receivable_case(target, sources, cutoff, existing):
+    """Keep payment orders and the respondent's actual performance separate."""
+    from decimal import Decimal
+    from .company_case_table import _YUAN, verified_platform_payment_cases
+
+    by_case=defaultdict(dict)
+    for eid,source,case,number,_,items in verified_platform_payment_cases(sources,target):
+        if not items or number in existing:
+            continue
+        parties=case.get('当事人')
+        plaintiff=parties.get('原告') if isinstance(parties,dict) else None
+        if not isinstance(plaintiff,list) or folded(target) not in {folded(name) for name in plaintiff}:
+            continue
+        decided=iso_date(case.get('裁判日期')) if case.get('裁判日期') else ''
+        published=iso_date(case.get('发布日期')) if case.get('发布日期') else ''
+        if not decided or (cutoff and (decided>cutoff or published and published>cutoff)):
+            continue
+        reason=str(case.get('案由') or '民事诉讼').strip()
+        if not re.fullmatch(r'[\u3400-\u9fff（）()、]{2,35}',reason):
+            reason='民事诉讼'
+        signature=(decided,reason,tuple(items))
+        by_case[number].setdefault(signature,(eid,source))
+    candidates=[]
+    for number,variants in by_case.items():
+        if len(variants)!=1:
+            continue
+        (decided,reason,items),(eid,source)=next(iter(variants.items()))
+        first_amount=_YUAN.search(items[0])
+        if first_amount:
+            candidates.append((Decimal(first_amount[0].replace(',','')),number,decided,reason,items,eid,source))
+    if not candidates:
+        return None
+    _,number,decided,reason,items,eid,source=max(candidates,key=lambda value:value[:3])
+    record={'kind':'platform_receivable_case','source_url':str(get(source,'url')),'source_title':str(get(source,'title')),
+            'evidence_ids':[eid],'entity':target,'evidence_scope':'target_direct','case_number':number,'date':decided,
+            'period':decided+'（平台列示裁判日期）','payment_orders':list(items),
+            'fact':f'{reason}（案号{number}）；平台列目标公司为原告。所载判项：'+'；'.join(items)+'。'}
+    return _entry('platform_receivable_case','判决获偿与实际回收',record,
+        '所引平台裁判摘要列示应支付给公司的判项。主款、违约金及计算基数均按原项列示，实际回款与现行执行状态待核。',
+        '按案号调取完整裁判和后续执行文书，核对实际收款、未履行余额、后续利息及可回收性。',
+        state='platform_award_recovery_unverified')
+
+
+def annual_liquidity_entry(target, sources, cards):
+    from .company_financial_statements import annual_liquidity_snapshot
+
+    annual_title=re.compile(re.escape(folded(target))+r'(20\d{2})年年度报告')
+    candidates=[]
+    for source in sources:
+        dated=annual_title.fullmatch(folded(get(source,'title')))
+        if not dated or not exchange(source):
+            continue
+        pages=document_pages(source)
+        if not issuer_heading(pages,target):
+            continue
+        period=int(dated[1])
+        snapshot=annual_liquidity_snapshot(pages,target,period)
+        anchor=source_anchor(source,cards)
+        if snapshot and anchor:
+            candidates.append((period,snapshot,anchor,pages))
+    if not candidates:
+        return None
+    year=max(period for period,_,_,_ in candidates)
+    latest=[(snapshot,anchor,pages) for period,snapshot,anchor,pages in candidates if period==year]
+    asset='流动资产合计'
+    liability='流动负债合计'
+    cash='经营活动产生的现金流量净额'
+    if len({(record[asset][:2],record[liability][:2]) for record,_,_ in latest})!=1:
+        return None
+    snapshot,anchor,pages=max(latest,key=lambda item:len(item[0]))
+    assets,prior_assets,asset_page,_=snapshot[asset]
+    liabilities,prior_liabilities,liability_page,_=snapshot[liability]
+    gap=liabilities-assets
+    if gap<=0 or min(assets,liabilities,prior_assets,prior_liabilities)<0:
+        return None
+    fact=(f'截至{year}年12月31日，合并流动资产{assets:,f}元，流动负债{liabilities:,f}元，'
+          f'流动负债超过流动资产{gap:,f}元（人民币，按合并资产负债表相减；'
+          f'原件 PDF 第 {asset_page}、{liability_page} 页）。')
+    confirmed_cash={record[cash][:2] for record,_,_ in latest if cash in record}
+    if len(confirmed_cash)==1 and cash in snapshot:
+        current,prior,cash_page,_=snapshot[cash]
+        fact+=(f'{year}年度经营活动现金流量净额为{current:,f}元，'
+               f'{year-1}年度为{prior:,f}元（同一份合并现金流量表，PDF 第 {cash_page} 页）。')
+    for page in pages:
+        raw=folded(page['text'])
+        outlook=re.search(r'本集团货币资金及不低于([\d,.]+亿元)的可使用的授信额度,能确保未来12个月内全面履行到期负债',raw)
+        if outlook and f'{gap:,f}' in raw and '持续经营为基础列报' in raw:
+            fact+=(f'管理层的持续经营评估考虑货币资金及不低于{outlook[1]}的可用授信'
+                   f'（PDF 第 {page["page"]} 页）。')
+            break
+    record={**anchor,'kind':'annual_liquidity_gap','entity':target,'evidence_scope':'target_direct',
+            'period':f'{year}年年度报告，合并人民币','cutoff':f'{year}-12-31','page':asset_page,
+            'fact':fact,'native_rows':{key:{'current':str(value[0]),'prior':str(value[1]),
+                                           'page':value[2],'quote':value[3]}
+                                       for key,value in snapshot.items() if key!=cash or len(confirmed_cash)==1}}
+    return _entry('annual_liquidity_gap','营运资金与到期偿付',record,
+        '期末营运资金为负，需核对同一时点的短期偿付安排。年度经营现金流与期末余额的期间不同，集团重大性仍需核实。',
+        '取得到期债务明细、受限与可支配资金、授信余额及提款限制，按到期日核对偿付覆盖。',
+        state='disclosed_financial_indicator')
+
+
+def interim_liquidity_entry(target, sources, cards, annual, as_of=''):
+    from .company_financial_statements import interim_liquidity_snapshot, interim_operating_cash_flow
+
+    periods={'第一季度': '03-31', '半年度': '06-30', '第三季度': '09-30'}
+    title=re.compile(re.escape(folded(target))+r'(?::(?:公司)?)?(20\d{2})年(第一季度|半年度|第三季度)报告')
+    annual_record=annual['fact_record']
+    labels=('流动资产合计','流动负债合计')
+    candidates=[]
+    for source in sources:
+        dated=title.fullmatch(folded(get(source,'title')))
+        if not dated or not exchange(source):
+            continue
+        cutoff=dated[1]+'-'+periods[dated[2]]
+        publication=iso_date(urlsplit(str(get(source,'url') or '')).path)
+        if (annual_record['cutoff']!=f'{int(dated[1])-1}-12-31' or
+                (as_of and (cutoff>as_of or publication and publication>as_of))):
+            continue
+        pages=document_pages(source)
+        if not issuer_heading(pages,target):
+            continue
+        balances=interim_liquidity_snapshot(pages,target,cutoff)
+        anchor=source_anchor(source,cards)
+        if not balances or not anchor:
+            continue
+        unaudited=any('审计类型:未经审计' in folded(p['text']) for p in pages)
+        cash=interim_operating_cash_flow(pages,target,int(dated[1]),int(cutoff[5:7])) if unaudited else None
+        candidates.append((cutoff, balances, anchor, unaudited, cash))
+    if not candidates:
+        return None
+    latest=max(c[0] for c in candidates)
+    same_date=[row for row in candidates if row[0]==latest]
+    if len({tuple(balance[label][:2] for label in labels) for _,balance,_,_,_ in same_date})!=1:
+        return None
+    confirmed_cash={cash[:2] for _,_,_,_,cash in same_date if cash}
+    agree_cash=len(confirmed_cash)==1
+    _,balance,anchor,unaudited,cash=max(same_date,key=lambda row:(bool(agree_cash and row[4]),row[3]))
+    if any(Decimal(annual_record['native_rows'][label]['current'])!=balance[label][1] for label in labels):
+        return None
+    assets, prior_assets, asset_page,_=balance[labels[0]]
+    liabilities, prior_liabilities, liability_page,_=balance[labels[1]]
+    if min(assets,prior_assets,liabilities,prior_liabilities)<0 or liabilities<=assets:
+        return None
+    gap, prior_gap=liabilities-assets,prior_liabilities-prior_assets
+    scope='，未经审计' if unaudited else ''
+    page_range=str(asset_page) if asset_page==liability_page else f'{asset_page}、{liability_page}'
+    fact=(f'截至{latest}，合并流动资产{assets:,f}元，流动负债{liabilities:,f}元，'
+          f'流动负债高于流动资产{gap:,f}元（人民币{scope}；PDF 第 {page_range} 页）。'
+          f'同表上年末比较列相差{prior_gap:,f}元。')
+    if agree_cash and cash:
+        year,month,_=map(int,latest.split('-'))
+        current,prior,cash_page,_=cash
+        fact+=(f'{year}年1至{month}月合并经营活动现金流量净额为{current:,f}元，'
+               f'上年同期为{prior:,f}元（人民币，未经审计；PDF 第 {cash_page} 页）。')
+        balance={**balance,'经营活动产生的现金流量净额':cash}
+    record={**anchor,'kind':'interim_liquidity_gap','entity':target,'evidence_scope':'target_direct',
+            'period':latest+'合并资产负债表'+scope,'cutoff':latest,'page':asset_page,'fact':fact,
+            'native_rows':{label:{'current':str(v[0]),'prior':str(v[1]),'page':v[2],'quote':v[3]} for label,v in balance.items()}}
+    return _entry('interim_liquidity_gap','最新期间营运资金',record,
+        '更新同口径期末差额。短期偿付仍需结合债务到期日、授信条件和可支配资金核对。',
+        '按新一期报告期末重新核对可用授信和未来到期债务。',state='disclosed_financial_indicator')
+
+
+def issuer_impairment_entries(target, sources, cards, as_of):
+    amount = r'(\d{1,3}(?:,\d{3})+|\d+)(?:元)'
+    impact = re.compile(
+        r'(?P<year>20\d{2})年度,公司信用减值损失和资产减值损失金额合计(?P<total>'+amount+r'),'
+        r'计入公司(?P=year)年度利润表,导致公司(?P=year)年度合并报表归属于母公司所有者的净利润'
+        r'(?:降低|减少)(?P<profit>'+amount+r')')
+    by_year = defaultdict(dict)
+    for source in sources:
+        if not exchange(source) or not usable(source):
+            continue
+        url = str(get(source, 'url') or '')
+        raw, _ = source_body(source)
+        published = publication_date(source, raw) or iso_date(urlsplit(url).path)
+        if as_of and (not published or published > as_of):
+            continue
+        pages = document_pages(source)
+        if (not pages or '关于计提资产减值准备的公告' not in folded(pages[0]['text'])
+                or not issuer_heading(pages[:1], target)):
+            continue
+        anchor = source_anchor(source, cards)
+        if not anchor:
+            continue
+        for page in pages:
+            match = impact.search(folded(page['text']))
+            if not match:
+                continue
+            year = match['year']
+            cutoff = f'{year}-12-31'
+            if as_of and cutoff > as_of:
+                continue
+            total, profit = (int(match[field][:-1].replace(',', '')) for field in ('total', 'profit'))
+            if min(total, profit) <= 0:
+                continue
+            record = {**anchor, 'kind': 'issuer_impairment_notice', 'entity': target,
+                      'evidence_scope': 'target_direct', 'period': f'{year}年度，合并人民币',
+                      'cutoff': cutoff, 'page': page['page'], 'publication_date': published,
+                      'loss_amount': total, 'parent_profit_decrease': profit, 'normalized_quote': match[0],
+                      'fact': f'公司公告披露，{year}年度信用减值损失和资产减值损失合计{total:,}元，'
+                              f'使当年合并报表归母净利润减少{profit:,}元（PDF 第 {page["page"]} 页）。'}
+            by_year[year].setdefault((total, profit), record)
+    return [_entry('issuer_impairment_notice', '信用及资产减值', next(iter(records.values())),
+                   '合计减值与归母净利润影响分别列示。', '跟进主要减值项目的后续回收及变化。')
+            for _, records in sorted(by_year.items(), reverse=True) if len(records) == 1]
+
+
+def subsequent_debt_funding_entries(target, sources, cards, interim, as_of):
+    from .company_listing_funding import debt_funding_events
+
+    cutoff=interim['fact_record']['cutoff']
+    records=defaultdict(dict)
+    for source in sources:
+        anchor=source_anchor(source,cards)
+        if not anchor:
+            continue
+        for event in debt_funding_events(source,target,anchor,as_of):
+            if event['period']<=cutoff:
+                continue
+            page=next((p for p in document_pages(source) if p['page']==event['page']),None)
+            terms=''
+            if page:
+                text=folded(page['text'])
+                tenor=re.search(r'债券期限(\d+)年',text)
+                coupon=re.search(r'票面利率(\d+(?:\.\d+)?%)',text)
+                if tenor and coupon:
+                    terms=f'公告披露债券期限{tenor[1]}年、票面利率{coupon[1]}。'
+            fact=(f'发行人披露，{event["instrument"]}实际发行{event["currency"]}{event["value"]}{event["unit"]}，'
+                  f'募集资金于{event["period"]}到账（公告 PDF 第 {event["page"]} 页）。'+terms)
+            record={**event,'evidence_scope':'target_direct','fact':fact}
+            records[event['instrument']][(event['period'],event['value'],event['unit'],terms)]=record
+    for candidates in records.values():
+        if len(candidates)==1:
+            yield _entry('subsequent_debt_funding','报告期后融资',next(iter(candidates.values())),
+                '到账发生在上述资产负债表日之后，期末余额按原报告列示。',
+                '核对募集资金用途、资金限制和到期偿付安排。')
+
+
+def issuer_governance_entries(target, sources, as_of):
+    from .company_management import disclosed_president_handover
+    from .company_source_review import evidence_id
+
+    originals = {evidence_id(source):source for source in sources}
+    handover = disclosed_president_handover(sources,target,originals)
+    if handover and (not as_of or handover[6] <= as_of):
+        first,second,third,left,appointed,decision,effective,eid,page = handover
+        record = {'kind':'president_handover','entity':target,'evidence_scope':'target_direct',
+                  'source_url':str(get(originals[eid],'url') or ''),'evidence_ids':[eid],
+                  'period':f'{left}至{effective}','page':page,
+                  'fact':f'{left}，{first}辞去总裁。{appointed}，董事会决定聘任{second}担任总裁。'
+                         f'{decision}，董事会决定由{third}兼任总裁，{effective}生效。详见第7章。'}
+        yield _entry('president_handover','总裁交接',record,'年报确认决议及生效日期。交接后的权责安排和执行情况仍需核对。',
+                     '核对交接记录、授权文件和后续实际任职。',category=CATEGORIES[0])
+
+        for prior_id,source in originals.items():
+            title=folded(get(source,'title'))
+            prior_year=int(left[:4])-1
+            if title!=folded(target)+f'{prior_year}年年度报告' or not exchange(source):
+                continue
+            pages=document_pages(source)
+            if not issuer_heading(pages,target):
+                continue
+            published=iso_date(urlsplit(str(get(source,'url') or '')).path)
+            if as_of and published and published>as_of:
+                continue
+            for original in pages:
+                text='\n'.join(folded(line) for line in original['text'].splitlines())
+                change=re.search(r'(?m)^([\u4e00-\u9fff]{2,4})总裁离任解任\n'
+                                 +re.escape(first)+r'董事[、,]总裁聘任新聘任$',text)
+                if not change:
+                    continue
+                previous={'kind':'president_handover_previous','entity':target,'evidence_scope':'target_direct',
+                          'source_url':str(get(source,'url') or ''),'evidence_ids':[prior_id],
+                          'period':f'{prior_year}年年度报告','page':original['page'],
+                          'fact':f'{prior_year}年年报列示{change[1]}离任总裁，{first}新聘任董事、总裁。详见第7章。'}
+                yield _entry('president_handover_previous','上一年度总裁交接',previous,
+                             '年度任职变动与后续决议按各自披露期间列示。',
+                             '核对原始任免决议及交接执行。',category=CATEGORIES[0])
+                break
+
+    warning = re.compile(r'(?P<date>'+DATE+r'),(?P<exchange>(?:上海|深圳|北京)证券交易所)对(?:本公司|公司)'
+                         r'(?:及[^。]{1,35}?)?予以口头警示。')
+    reports = {}
+    for eid,source in originals.items():
+        title = folded(get(source,'title'))
+        if folded(target) not in title or not ('监管措施' in title and '整改情况' in title):
+            continue
+        pages = document_pages(source)
+        if not pages or not issuer_heading(pages[:1],target):
+            continue
+        raw, _ = source_body(source)
+        published = publication_date(source, raw) or iso_date(urlsplit(str(get(source,'url') or '')).path)
+        if as_of and published and published > as_of:
+            continue
+        events = sorted({(day,m['exchange']) for page in pages for m in warning.finditer(folded(page['text']))
+                         if (day:=iso_date(m['date'])) and (not as_of or day <= as_of)})
+        if events:
+            reports.setdefault(tuple(events),(eid,source))
+    for events,(eid,source) in reports.items():
+        start,end = events[0][0],events[-1][0]
+        dates = '、'.join(day for day,_ in events)
+        regulator = '、'.join(sorted({name for _,name in events}))
+        record = {'kind':'issuer_oral_warning','entity':target,'evidence_scope':'target_direct',
+                  'source_url':str(get(source,'url') or ''),'evidence_ids':[eid],
+                  'period':f'{start}至{end}','fact':f'公司公告列示{regulator}向公司发出的{len(events)}次口头警示，'
+                                                   f'日期为{dates}。具体事由及公司所述整改见第9章。'}
+        yield _entry('issuer_oral_warning','历史交易所口头警示',record,
+                     '公司公告记载了历史监管措施和其所述整改。整改是否经监管核验仍需查证。',
+                     '按警示日期核对对应监管记录及整改验收文件。',category=CATEGORIES[2])
+
+
+def build_risk_register(cleaned, target, sources=None, *, industry='', intake=None, query_attempts=None, displayed_judicial=None, event_reviews=None, reviewed_items=()):
     sources = list(sources or [])
     intake = intake or {}
     as_of = iso_date(intake.get('as_of_date'))
@@ -555,10 +868,34 @@ def build_risk_register(cleaned, target, sources=None, *, industry='', intake=No
     # project attributes or the first 60 cleaned claims.
     admissible = [s for s in sources if usable(s) and not later_than_research_cutoff(s, as_of)]
     counts['sources_after_research_cutoff'] = sum(later_than_research_cutoff(s, as_of) for s in sources)
+    entries.extend(issuer_governance_entries(target, admissible, as_of))
+    entries.extend(issuer_impairment_entries(target, admissible, cards, as_of))
+    liquidity=annual_liquidity_entry(target,admissible,cards)
+    if liquidity:
+        entries.append(liquidity)
+        current_liquidity=interim_liquidity_entry(target,admissible,cards,liquidity,as_of)
+        if current_liquidity:
+            entries.append(current_liquidity)
+            entries.extend(subsequent_debt_funding_entries(target,admissible,cards,current_liquidity,as_of))
     judicial = build_judicial_package(cleaned, target, admissible, query_attempts=query_attempts)
     diligence = build_diligence_package(cleaned, target, admissible, prior_packages={'judicial': judicial}, intake=intake)
     people = build_people_package(cleaned, target, admissible)
     entries += _judicial_entries(judicial['facts'])
+    existing_cases={re.sub(r'\s+','',str(entry['fact_record'].get('case_number') or '')) for entry in entries}
+    receivable=platform_receivable_case(target,admissible,as_of,existing_cases)
+    if receivable:
+        entries.append(receivable)
+    for item in reviewed_items:
+        record = {'kind': 'reviewed_event', 'fact': item['quote'],
+                  'entity': item.get('entity') or '实际涉事主体见已核事实',
+                  'period': item.get('period') or '所引段落未明确该程序日期',
+                  'unknown': item.get('unknown') or '本次尚未确认后续状态及具体影响。',
+                  'evidence_ids': item['evidence_ids']}
+        entries.append(_entry('reviewed_event', item['label'], record,
+            record['unknown'],
+            item['followup'], category=item['category']))
+        facts.append(record)
+
     context = []
     context_seen = {}
     # Keep potential mechanisms and explicitly recorded losses separate.
@@ -611,6 +948,17 @@ def build_risk_register(cleaned, target, sources=None, *, industry='', intake=No
     # Workforce evidence supplies context to questions, not a turnover-risk
     # verdict without a comparable denominator and benchmark.
     people_context = [r for r in people['facts'] if r['kind'] in {'turnover', 'training', 'workforce'}]
+    from .company_source_review import evidence_id
+    workforce_sources = {evidence_id(s):s for s in admissible}
+    annual_turnover = annual_turnover_disclosure(target, admissible, workforce_sources)
+    if annual_turnover and (not as_of or annual_turnover['period'][:4]+'-12-31' <= as_of):
+        original = workforce_sources[annual_turnover['evidence_id']]
+        annual_turnover = {**annual_turnover, 'entity':target, 'evidence_scope':'target_direct',
+                           'source_url':str(get(original,'url') or ''), 'source_title':str(get(original,'title') or ''),
+                           'evidence_ids':[annual_turnover['evidence_id']]}
+        people_context.append(annual_turnover)
+    else:
+        annual_turnover = None
     facts += people_context
     scope = str(industry or intake.get('industry') or '')
     active = {sector for sector, pattern in SECTOR_TERMS.items() if re.search(pattern, scope)}
@@ -658,6 +1006,7 @@ def build_risk_register(cleaned, target, sources=None, *, industry='', intake=No
             'dimensions': dimensions, 'key_risks': list(dict.fromkeys(e['label'] + '：' + e['assessment'] for e in entries)),
             'unknowns': gaps, 'recommended_followups': list(dict.fromkeys(e['followup'] for e in entries)),
             'entries': entries, 'facts': facts,'post_cutoff_observations':temporal_observations, 'checklist': checklist, 'coverage': coverage,
+            'annual_turnover':annual_turnover,
             'query_attempts': query_attempts or [], 'declared_industry_scope':scope,
             'active_template_sectors': sorted(active),'industry_extensions':industry_extensions,
             'event_review_pending': [r['source_url'] for r in (event_reviews or {}).get('receipts', [])
@@ -750,11 +1099,15 @@ def render_risk_register(p):
                 if signature in followup_origins:
                     followup='核验要求同本节'+followup_origins[signature]+'公告召回项；按本批次编号/车型及VIN分别核对整改与实际成本。'
                 else:followup_origins[signature]=r['publication_date']
-            lines += ['判断：' + e['assessment'], '', '跟进：' + followup + ' 核查顺序：' + e['priority'] + '；' + e['company_severity'] + '。', '']
+            heading = '待核' if e['kind'] == 'reviewed_event' else '判断'
+            lines += [heading + '：' + e['assessment'], '', '跟进：' + followup + ' 核查顺序：' + e['priority'] + '；' + e['company_severity'] + '。', '']
     turnover = [r for r in p['facts'] if r['kind'] == 'turnover']
     if turnover:
+        annual = p.get('annual_turnover')
+        disclosed = (f"公司{annual['period']}度可持续发展资料披露整体员工流失率为{annual['value']}{annual['unit']}"
+                     f"（PDF 第 {annual['page']} 页）。"+refs(annual)) if annual else '已取得员工流失率披露。'+combined_refs(turnover[:2])
         lines += ['### 人员指标的解释边界', '',
-                  '已取得员工流失率披露，但不同期间、主动/被动及公式分母须按第八章核对。净人数变化不等于流失或裁员，未有可比基准不能认定高流失。' + combined_refs(turnover[:2]), '']
+                  disclosed+'分岗位流失、统计范围及同口径基准见第八章。现有资料不足以判断是否异常流失。', '']
     counts = p['diagnostic']['checklist_states']
     state_labels = {'requires_event_evidence': '需要具体事件证据',
                     'requires_sector_confirmation':'行业适用范围待确认',
@@ -801,16 +1154,20 @@ def _display_fact(record):
 
 
 def _context_sample(records, limit=3):
-    selected, seen = [], set()
+    selected, seen = {}, set()
     for r in sorted(records, key=lambda r: (record_rank(r), '年度报告' in str(r.get('period'))), reverse=True):
         key = (r['source_url'], r.get('period'))
+        fact_key = (r.get('entity'),r.get('period'),re.sub(r'\s+','',str(r.get('fact') or '')))
+        if fact_key in selected:
+            prior = selected[fact_key]
+            prior['evidence_ids'] = list(dict.fromkeys(prior['evidence_ids']+r['evidence_ids']))
+            continue
         if key in seen:
             continue
         seen.add(key)
-        selected.append(r)
-        if len(selected) >= limit:
-            break
-    return selected
+        if len(selected) < limit:
+            selected[fact_key] = dict(r)
+    return list(selected.values())
 
 
 def risk_register_errors(text, p):
@@ -821,6 +1178,8 @@ def risk_register_errors(text, p):
         errors.append('尚未形成具体可追溯风险事项，需要补充原件核查')
     if p.get('event_review_pending'):
         errors.append('具体监管原件仍有提取或独立核对未通过的记录，不能视为已完成')
+    if p.get('reviewed_paragraph_errors'):
+        errors.append('前章风险段落仍有复核批次未取得有效结果')
     allowed = {e for r in p.get('facts', []) for e in r.get('evidence_ids', [])}
     if set(cited_evidence_ids(text)) - allowed:
         errors.append('出现未进入风险原件包的证据编号')
@@ -828,3 +1187,24 @@ def risk_register_errors(text, p):
         if not e['evidence_ids'] or not e.get('assessment') or not e.get('followup'):
             errors.append('风险事项缺少原件引用/判断/后续核查')
     return list(dict.fromkeys(errors))
+
+
+
+def has_delivered_target_risk(section, package, target, sources):
+    """Verify the synthesis chapter against its rendered, original-backed register."""
+    if (package.get('version')!=VERSION or package.get('target_name')!=target
+            or not section or risk_register_errors(section,package)):
+        return False
+    if section.strip()!=render_risk_register(package):
+        return False
+    originals={str(get(source,'url')) for source in sources if usable(source)}
+    displayed=set(cited_evidence_ids(section))
+    for entry in package['entries']:
+        notes=entry.get('supporting_records') or [entry.get('fact_record') or {}]
+        for record in notes:
+            if (record.get('source_url') in originals
+                    and (record.get('evidence_scope')=='target_direct'
+                         or not record.get('evidence_scope') and folded(record.get('entity'))==folded(target))
+                    and displayed.intersection(record.get('evidence_ids') or [])):
+                return True
+    return False

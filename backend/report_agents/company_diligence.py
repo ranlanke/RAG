@@ -588,7 +588,7 @@ def render_diligence(p):
     lines+=['','### 专项核验任务台账','']
     if p['tasks']:lines+=_table(['编号/事项','待验证问题','所需材料','闭环标准与当前状态'],[
         [t['task_id']+' '+t['stream'],t['action'],t['materials'],t['closure_criteria']+'；'+t['status']] for t in p['tasks']])
-    lines+=['','### 核查范围与未闭环项','']+['- '+x for x in p['information_gaps']]
+    lines+=['','**专项核验的资料限制**','']+['- '+x for x in p['information_gaps']]
     return '\n'.join(lines)
 
 

@@ -88,6 +88,26 @@ def test_named_primary_action_cannot_be_dismissed_by_a_null_model_answer():
     assert p['receipts'][0]['error'] == 'named_primary_action_returned_no_event'
 
 
+@pytest.mark.parametrize('reason',['company_flow_chapter_tokens_limit',
+    'company_flow_duplicate_model_request','company_flow_provider_balance','pause'])
+def test_primary_event_review_stops_at_the_first_task_limit(reason):
+    from company_flow_state import CompanyFlowLimit
+    from research_workflow import WorkflowPaused
+
+    stop = WorkflowPaused(reason) if reason == 'pause' else CompanyFlowLimit(reason)
+    calls = []
+
+    def invoke(role,prompt,trace):
+        calls.append(role)
+        raise stop
+
+    invoke._company_transport_guard=True
+    first=source(); second={**first,'url':'https://www.samr.gov.cn/followup.html'}
+    with pytest.raises(type(stop),match=reason):
+        review_primary_events([first,second],TARGET,'2026-10-20',invoke)
+    assert len(calls)==1
+
+
 @pytest.mark.parametrize('title',[
     '关于青禾科技首次公开发行股票并上市发行注册环节反馈意见落实函的回复',
     '发行人及保荐机构关于上市申请审核问询函的回复.pdf',

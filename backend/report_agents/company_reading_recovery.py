@@ -58,6 +58,20 @@ def bind_context_expansions(project,batch,result):
     return lookup
 
 
+def source_decision_conflicts(batch,result):
+    """A source verdict is singular; contradictory duplicates cannot be last-wins."""
+    allowed={d['evidence_id'] for d in batch};rows=result.get('decisions',[])
+    grouped={eid:[r for r in rows if isinstance(r,dict) and r.get('evidence_id')==eid] for eid in allowed}
+    invalid={eid for eid,items in grouped.items() if len(items)!=1 or
+        items[0].get('disposition') not in {'accepted','no_relevant_claim','needs_context'}}
+    for fact in result.get('facts',[]):
+        if not isinstance(fact,dict):continue
+        eid=fact.get('evidence_id')
+        if eid in allowed and (eid in invalid or grouped[eid][0].get('disposition') not in {'accepted','needs_context'}):
+            invalid.add(eid)
+    return invalid
+
+
 def resolve_reading_response(project,batch,result,invoke,prompt,trace=None):
     """Clarify contradictions only; expand native neighbors for explicit gaps.
 
@@ -65,18 +79,22 @@ def resolve_reading_response(project,batch,result,invoke,prompt,trace=None):
     intact. This does not claim that a text-only model inspected a page image.
     """
     result=deepcopy(result)
-    decisions={d.get('evidence_id'):d for d in result.get('decisions',[]) if isinstance(d,dict)}
-    conflicts={f.get('evidence_id') for f in result.get('facts',[]) if isinstance(f,dict)
-        and decisions.get(f.get('evidence_id'),{}).get('disposition') not in {'accepted','needs_context'}}
+    conflicts=source_decision_conflicts(batch,result)
     calls=0
-    if conflicts:
+    clarification_key=fingerprint(['singular-source-verdict-v1',batch,
+        {k:result.get(k,[]) for k in ('decisions','facts','window_reviews')}])
+    if conflicts and result.get('source_clarification_input_sha256')!=clarification_key:
         try:
-            answer=parse(invoke('公司原文判断冲突澄清',prompt+'\n只澄清来源整体不采用却选择片段的冲突；保留其他已明确判断。不得新增ID。冲突来源：'
-                +json.dumps(sorted(conflicts),ensure_ascii=False)+'；原判断：'+json.dumps(result,ensure_ascii=False),trace))
+            raw_answer=invoke('公司原文判断冲突澄清',prompt+'\n只澄清来源总体判断的缺失、重复或与片段选择矛盾的问题；保留其他已明确判断。不得新增ID。'
+                'decisions对每个冲突来源恰好返回一条总体判断，逐窗判断写入window_reviews，不能重复来源ID。冲突来源：'
+                +json.dumps(sorted(conflicts),ensure_ascii=False)+'；原判断：'+json.dumps(result,ensure_ascii=False),trace)
             calls+=1
+            answer=parse(raw_answer)
             if not isinstance(answer.get('facts'),list) or not isinstance(answer.get('decisions'),list):raise ValueError('invalid_clarification_shape')
             if {d.get('evidence_id') for d in answer['decisions'] if isinstance(d,dict)} & conflicts != conflicts:
                 raise ValueError('missing_conflicting_source_decisions')
+            if source_decision_conflicts([d for d in batch if d['evidence_id'] in conflicts],answer):
+                raise ValueError('ambiguous_source_decisions_after_clarification')
             for field in ('decisions','facts'):
                 result[field]=[r for r in result.get(field,[]) if r.get('evidence_id') not in conflicts]+[
                     r for r in answer[field] if isinstance(r,dict) and r.get('evidence_id') in conflicts]
@@ -87,6 +105,9 @@ def resolve_reading_response(project,batch,result,invoke,prompt,trace=None):
         except CompanyFlowLimit:raise
         except Exception as exc:
             result['clarification_error']=failure_diagnostic(exc,stage='reading_disposition_clarification')
+        if calls:result['source_clarification_input_sha256']=clarification_key
+    result['pending_source_decisions']=sorted(source_decision_conflicts(batch,result))
+    if not result['pending_source_decisions']:result.pop('clarification_error',None)
     requests=[]
     known={(d['evidence_id'],w['window_id']):(d,w) for d in batch for w in d['windows']}
     rows=result.get('window_reviews') or []
@@ -202,7 +223,9 @@ def complete_window_reviews(batch,result,invoke,trace=None,*,research_context=No
                 raw=invoke('公司未确认窗口补读',read_prompt,trace)
                 receipt['raw_response']=str(raw)
                 receipt['format_pending']=True;save_receipt()
-            try:answer=deepcopy(cached_answer) if cached_answer is not None else parse(raw)
+            try:
+                answer=deepcopy(cached_answer) if cached_answer is not None else parse(raw)
+                if missing-acknowledged(answer):raise ValueError('incomplete_window_reviews')
             except (ValueError,TypeError):
                 # Recheck this failed window record against the same original;
                 # never rerun already successful source or writing batches.
@@ -234,6 +257,8 @@ def complete_window_reviews(batch,result,invoke,trace=None,*,research_context=No
     except Exception as exc:
         if raw is not None:result['window_review_receipt']=receipt
         result['window_review_error']=failure_diagnostic(exc,stage=stage,input_hash=receipt.get('last_model_input_sha256',''))
+        if isinstance(exc,FileNotFoundError):
+            result['window_review_error']['missing_file']=str(exc)
         if raw is not None and not isinstance(exc,CompanyModelUnavailable):result['window_review_error']['request_sent']=True
     result['pending_window_reviews']=[{'evidence_id':e,'window_id':w} for e,w in sorted(known-acknowledged(result))]
     return result

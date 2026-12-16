@@ -491,6 +491,882 @@ def _trend(record):
     return 1 if a>b else -1 if a<b else 0
 
 
+def add_verified_annual_growth(section, assessment, admitted_rows, target):
+    """Reuse one issuer annual table after the spending-intensive chapter stages."""
+    from .company_accounting_tables import number
+
+    if '**年度经营趋势（合并口径，人民币元）**' in section:
+        return section
+    annual=[r for r in assessment.get('financial_observations',[]) if r.get('entity')==target
+            and r.get('period_kind')=='annual' and r.get('statistical_scope')=='issuer_main_accounting_table'
+            and r.get('currency')=='人民币' and r.get('unit')=='元' and r.get('metric') in METRICS
+            and re.fullmatch(r'20\d{2}-12-31',r.get('cutoff','')) and r.get('evidence_quote')
+            and r.get('source_url') and r.get('evidence_ids')]
+    if not annual:return section
+    cutoff=max(r['cutoff'] for r in annual)
+    candidates=[r for r in annual if r['cutoff']==cutoff]
+    groups=defaultdict(dict)
+    for metric in METRICS:
+        items=[r for r in candidates if r['metric']==metric]
+        amounts={(number(r['value']),number(r['previous_value'])) for r in items}
+        if len(amounts)!=1 or None in next(iter(amounts),()) or any(r.get('printed_yoy_conflict') for r in items):
+            return section
+        for record in items:
+            groups[record['source_url']][metric]=record
+    complete=next((group for _,group in sorted(groups.items()) if set(group)==set(METRICS)),None)
+    if not complete:return section
+    year=cutoff[:4]
+    passages=[row['text'] for row in admitted_rows if row.get('decision',{}).get('status')=='use'
+              and any(type(p.get('original_offset')) is int and p['original_offset']>=0
+                      and p.get('native_quote')==row['text']
+                      and re.search(year+r'\s*年\s*年度报告',p.get('source_title') or '')
+                      for p in row.get('provenance',[]))]
+    for metric, record in complete.items():
+        label=r'\s*'.join(map(re.escape,record.get('source_metric') or metric))
+        pair=rf'{label}\s*(?:[（(]元[）)])?\s+{re.escape(record["value"])}\s+{re.escape(record["previous_value"])}(?![\d,.])'
+        if not any(re.search(pair,text) for text in passages):return section
+
+    def amount(value):
+        if abs(value)<Decimal('100000000'):return f'{value:,f}元'
+        return f'{value/Decimal("100000000"):.2f}亿元'
+
+    heading=re.search(r'(?m)^### (?:同口径)?成长质量核对[ \t]*$',section)
+    if not heading:return section
+    tail=section[heading.end():]
+    stop=re.search(r'(?m)^### ',tail)
+    content=tail[:stop.start()] if stop else tail
+    rest=tail[stop.start():] if stop else ''
+    label='**年度经营数据补充**'
+    content=re.sub(r'(?m)^'+re.escape(label)+r'[^\n]*\n*','',content)
+    values=[number(complete[key]['value']) for key in METRICS]
+    amounts=[amount(value) for value in values]
+    if year+'年' in content and all(value.lstrip('-') in content for value in amounts):
+        return section[:heading.end()]+content+rest
+    profit_label='归母净亏损' if values[1]<0 else '归母净利润'
+    references=refs({'evidence_ids':list(dict.fromkeys(eid for metric in METRICS for eid in complete[metric]['evidence_ids']))})
+    blurb=(f'{label}  {year}年年度报告主要会计数据列示，营业收入为{amounts[0]}，'
+           f'{profit_label}为{amount(abs(values[1]))}，经营活动现金流量净额为{amounts[2]}。{references}')
+    return section[:heading.end()]+'\n\n'+blurb+'\n\n'+content.lstrip('\n')+rest
+
+
+def supplement_comparable_annual_history(section,target,sources,indexed_ids,as_of=''):
+    """Join two annual filings only when their overlapping fiscal years agree."""
+    from .company_assessment import financial_observations
+    from .company_assessment_sources import assessment_source_context
+    from .company_governance import _table,get
+    from .company_risk_register import iso_date,publication_date
+    from .company_source_review import evidence_id
+
+    heading=re.search(r'(?m)^### (?:同口径)?成长质量核对[ \t]*$',section)
+    label='**年度经营趋势（合并口径，人民币元）**'
+    if not heading or label in section:
+        return section
+    groups=defaultdict(list)
+    for source in sources:
+        match=re.search(r'(20\d{2})\s*年\s*年度报告',str(get(source,'title') or ''))
+        if not match:
+            continue
+        year=int(match[1])
+        url=get(source,'url')
+        if as_of and (f'{year}-12-31'>as_of or
+                      (publication_date(source,source_body(source)[0]) or iso_date(urlparse(str(url or '')).path) or '')>as_of):
+            continue
+        sid=evidence_id(source)
+        if sid not in indexed_ids:
+            continue
+        context=assessment_source_context(source,target)
+        if not context['usable'] or context['platform']:
+            continue
+        rows=financial_observations(source,{'entity':target,'evidence_ids':[sid],
+            'source_url':url},pages=context['pages'])
+        if len(rows)!=len(METRICS) or {r['metric'] for r in rows}!=set(METRICS):
+            continue
+        if any(r.get('cutoff')!=f'{year}-12-31' or r.get('period_kind')!='annual'
+               or r.get('statistical_scope')!='issuer_main_accounting_table'
+               or (r.get('currency'),r.get('unit'))!=('人民币','元')
+               or not r.get('evidence_quote') or not r.get('page') or r.get('printed_yoy_conflict')
+               or r.get('third_period')!=f'{year-2}年度' or r.get('third_value_comparable') is not True
+               for r in rows):
+            continue
+        by_metric={r['metric']:r for r in rows}
+        amounts=tuple(tuple(Decimal(by_metric[m][key].replace(',','')) for m in METRICS)
+                      for key in ('value','previous_value','third_value'))
+        pages=sorted({r['page'] for r in rows})
+        groups[year].append((amounts,sid,'、'.join(map(str,pages))))
+    if not groups:
+        return section
+    latest=max(groups)
+    if any(not groups.get(y) or len({row[0] for row in groups[y]})!=1 for y in (latest,latest-1)):
+        return section
+    current,current_sid,current_pages=min(groups[latest])
+    prior,prior_sid,prior_pages=min(groups[latest-1])
+    if current[1:]!=prior[:2]:
+        return section
+    rows=[]
+    for period,values in zip(range(latest-3,latest+1),(prior[-1],*reversed(current))):
+        sid,pages=(prior_sid,prior_pages) if period==latest-3 else (current_sid,current_pages)
+        rows.append([f'{period}年',*(f'{value:,f}' for value in values),f'PDF 第 {pages} 页 [{sid}]'])
+    body=[label,'',*_table(['年度','营业收入','归母净利润','经营活动现金流量净额','年报来源'],rows),
+          '',f'重叠年份已对照{latest-1}年年报第 {prior_pages} 页和{latest}年年报第 {current_pages} 页。'
+          f'[{prior_sid}][{current_sid}]']
+    tail=section[heading.end():].lstrip('\n')
+    return section[:heading.end()]+'\n\n'+'\n'.join(body)+'\n\n'+tail
+
+
+def comparable_annual_history_years(section, target, sources, as_of=''):
+    """Reproduce the displayed table before using it to resolve a material gap."""
+    from .company_governance import cited_evidence_ids
+
+    pattern=r'(?m)^\*\*年度经营趋势（合并口径，人民币元）\*\*\n\n(?P<table>(?:^\|[^\n]*\n){6})'
+    received=re.search(pattern,section)
+    if not received:
+        return ()
+    ids=set(cited_evidence_ids(received['table']))
+    rebuilt=supplement_comparable_annual_history('### 同口径成长质量核对\n\n核对。',target,sources,ids,as_of)
+    proof=re.search(pattern,rebuilt)
+    if not proof or proof['table']!=received['table']:
+        return ()
+    return tuple(map(int,re.findall(r'(?m)^\| (20\d{2})年 \|',proof['table'])))
+
+
+
+_PARENT_HISTORY_CAPTION='**母公司单体年度经营趋势（人民币元）**'
+_PARENT_METRICS=('营业收入','净利润','经营活动产生的现金流量净额')
+
+
+def _parent_history_table(first,last,target,sources,cutoff,indexed_ids=None):
+    from .company_financial_statements import annual_parent_operating_rows
+    from .company_governance import _table
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    wanted=range(first,last+1)
+    candidates={}
+    issuer=re.escape(match_compact(target))
+    for sid,pages in _exchange_pages(sources,cutoff):
+        cover=re.search(issuer+r'(20\d{2})年年度报告(?!摘要)',match_compact(pages[1]))
+        if not cover or (indexed_ids is not None and sid not in indexed_ids):
+            continue
+        year=int(cover[1])
+        if year not in wanted:
+            continue
+        originals=[{'page':number,'text':text} for number,text in sorted(pages.items())]
+        rows=annual_parent_operating_rows(originals,target,year)
+        if set(rows)!=set(_PARENT_METRICS):
+            continue
+        positions=tuple(sorted({rows[metric][2] for metric in _PARENT_METRICS}))
+        current=tuple(rows[metric][0] for metric in _PARENT_METRICS)
+        previous=tuple(rows[metric][1] for metric in _PARENT_METRICS)
+        candidates.setdefault(year,{}).setdefault((current,previous,positions),set()).add(sid)
+    needed=range(first+1,last+1)
+    if any(len(candidates.get(year,{}))!=1 for year in needed):
+        return ''
+    reports={year:next(iter(candidates[year].items())) for year in needed}
+    if any(reports[year][0][1]!=reports[year-1][0][0] for year in range(first+2,last+1)):
+        return ''
+    output=[]
+    for year in wanted:
+        report_year=max(first+1,year)
+        (current,previous,pages),ids=reports[report_year]
+        pick=previous if year==first else current
+        location=f'PDF 第 {"、".join(map(str,pages))} 页 [{min(ids)}]'
+        output.append((f'{year}年',*(f'{value:,f}' for value in pick),location))
+    table='\n'.join(_table(('年度','营业收入','净利润','经营活动现金流量净额','年报来源'),output))
+    return _PARENT_HISTORY_CAPTION+'\n\n'+table
+
+
+def project_parent_annual_history(section,target,sources,cutoff='',*,indexed_ids=None):
+    if _PARENT_HISTORY_CAPTION in section:
+        return section
+    years=comparable_annual_history_years(section,target,sources,cutoff)
+    if not years:
+        return section
+    table=_parent_history_table(years[0],years[-1],target,sources,cutoff,indexed_ids)
+    cross_check=re.search(r'(?m)^重叠年份已对照[^\n]+$',section)
+    if not table or not cross_check:
+        return section
+    note='母公司数据采用法人单体报表，跨年比较先核对相邻年报的重叠年份。集团合并趋势见上表。'
+    return section[:cross_check.end()]+'\n\n'+table+'\n\n'+note+section[cross_check.end():]
+
+
+def comparable_parent_history_years(section,target,sources,cutoff=''):
+    years=comparable_annual_history_years(section,target,sources,cutoff)
+    if not years or _PARENT_HISTORY_CAPTION not in section:
+        return ()
+    from .company_governance import cited_evidence_ids
+
+    display=section.split(_PARENT_HISTORY_CAPTION,1)[1].lstrip('\n').partition('\n\n')[0]
+    table=_parent_history_table(years[0],years[-1],target,sources,cutoff,set(cited_evidence_ids(display)))
+    return years if table and table==_PARENT_HISTORY_CAPTION+'\n\n'+display else ()
+
+
+_EARLY_REGISTRATION = re.compile(
+    r'(?m)^(?P<issuer>[^。\n]+?)的历史沿革可追溯至(?P<origin>19\d{2})年，创始人(?P<founders>[^，。\n]+?)'
+    r'成立(?P<office>[^。\n]+?)。(?P<first>19\d{2}年\d{1,2}月)，(?P<firm>[^。\n]+?)正式组建并登记注册，'
+    r'初始注册资本(?P<capital>[\d,]+)万元；同年(?P<month>\d{1,2})月增至(?P<increase>[\d,]+)万元。'
+    r'(?P<rename>19\d{2}年\d{1,2}月)更名为“(?P<revised>[^”\n]+)”，'
+    r'(?P<next>19\d{2}年\d{1,2}月)注册资本增至(?P<next_amount>[\d,]+)万元。'
+    r'(?P<group_date>19\d{2}年\d{1,2}月)，(?P<group>[^。\n]+?)在原有基础上组建成立，'
+    r'注册资本增至(?P<group_amount>[\d,]+)万元；(?P<group_next>19\d{2}年\d{1,2}月)再次增至(?P<group_increase>[\d,]+)万元。'
+    r'关键的组织形式变更发生在(?P<stock_date>19\d{2}年\d{1,2}月)，经(?P<authority>[^\n]+?)批准'
+    r'（(?P<order>[^）\n]+)），(?P=group)整体变更为股份有限公司，名称变更为“(?P<stock_firm>[^”\n]+)”，'
+    r'设立时注册资本为(?P<stock_capital>[\d,]+)万元，股本总额(?P<stock_shares>[\d,]+)万股。$'
+)
+
+
+def project_early_registration_history(section,target,sources,as_of='',*,indexed_ids=None):
+    """Source the formation milestones without treating the predecessor as the listed entity."""
+    from .company_growth_review import _issuer_prospectus_pages
+    from .company_text import match_compact
+
+    claim=_EARLY_REGISTRATION.search(section)
+    if not claim or claim['issuer']!=target:
+        return section
+    events=((claim['first'],claim['capital']),(claim['first'][:5]+claim['month']+'月',claim['increase']),
+            (claim['next'],claim['next_amount']),(claim['group_date'],claim['group_amount']),
+            (claim['group_next'],claim['group_increase']))
+    names=tuple(match_compact(claim[key]) for key in (
+        'founders','office','firm','revised','group','stock_firm','authority','order','rename','stock_date'))
+    witnesses=set()
+    for sid,pages in _issuer_prospectus_pages(sources,target,as_of,indexed_ids):
+        for n,text in pages.items():
+            if ('发行人的设立及历次股权变动情况' not in text or not all(name in text for name in names)
+                    or claim['origin']+'年成立的'+match_compact(claim['office']) not in text
+                    or f'设立时的注册资本为{claim["stock_capital"]}万元，股本总额为{claim["stock_shares"]}万股' not in text):
+                continue
+            if all(re.search(re.escape(day)+r'[^。]{0,180}?注册资本[^。]{0,30}?'+re.escape(amount)+'万元',text)
+                   for day,amount in events):
+                witnesses.add((sid,n))
+    if len(witnesses)!=1:
+        return section
+    sid,page=witnesses.pop()
+    revised = (
+        f'募集说明书将创业起点追溯至{claim["origin"]}年，当时{claim["founders"]}创办{claim["office"]}。'
+        f'{claim["first"]}，{claim["firm"]}组建并登记，注册资本{claim["capital"]}万元，'
+        f'同年{claim["month"]}月增至{claim["increase"]}万元。{claim["rename"]}更名为{claim["revised"]}，'
+        f'{claim["next"]}注册资本增至{claim["next_amount"]}万元（募集说明书 PDF 第 {page} 页）。[{sid}]\n\n'
+        f'{claim["group_date"]}，在前述企业基础上组建{claim["group"]}，注册资本为{claim["group_amount"]}万元，'
+        f'{claim["group_next"]}增至{claim["group_increase"]}万元。{claim["stock_date"]}经{claim["authority"]}'
+        f'批准（{claim["order"]}），整体变更为{claim["stock_firm"]}，设立时注册资本为'
+        f'{claim["stock_capital"]}万元、股本为{claim["stock_shares"]}万股（募集说明书 PDF 第 {page} 页）。[{sid}]'
+    )
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+
+_SHARE_CAPITAL_CHANGE_RECAP = re.compile(
+    r'(?P<year>20\d{2})年(?P<month>\d{1,2})月转增后变更为(?P<shares>[\d,]+)元'
+)
+_REGISTRATION_LEDGER_RECAP = re.compile(
+    r'(?m)^自(?P<start>20\d{2})年起，公司注册资本继续因股权激励行权、非公开发行及限制性股票回购注销发生细微调整：'
+    r'[^\n]+?当前注册资本为(?P<capital>[\d,.]+)万元，实缴资本同为(?P=capital)万元。'
+    r'控股股东为[^\n。]+，持股[\d,]+股，占比[\d.]+%。(?:上述工商变更事项均处于“完成”状态。)?$'
+)
+
+
+def project_history_registration_ledger(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Keep prospectus capital, the shareholder vote and current registration in their own periods."""
+    from .company_financial_review import registration_capital_approval
+    from .company_growth_review import _issuer_prospectus_pages
+    from .company_source_review import evidence_id
+    from .company_text import match_compact
+
+    claim=_REGISTRATION_LEDGER_RECAP.search(section)
+    if not claim:
+        return section
+    available=set(indexed_ids) if indexed_ids is not None else {evidence_id(source) for source in sources}
+    approval=registration_capital_approval(sources,target,available,cutoff)
+    if not approval:
+        return section
+    _,registered,_,vote_date,vote,vote_page,confirmed=approval
+    distribution=re.search(r'(20\d{2})年(?:\d{1,2}月通过转增股本安排|转增后)',claim[0])
+    if not confirmed or not distribution:
+        return section
+    month,prospectus=confirmed
+    witnesses=[]
+    for sid,pages in _issuer_prospectus_pages(sources,target,cutoff,available):
+        if sid!=prospectus:
+            continue
+        capital=re.escape(claim['capital'])
+        metrics=re.compile(rf'注册资本：{capital}万元实缴资本：{capital}万元')
+        charter=[n for n,body in pages.items() if metrics.search(body) and '注册名称：'+match_compact(target) in body]
+        amounts=set(re.findall(r'(?<![\d,])\d{1,3}(?:,\d{3}){3}(?=[元股])',claim[0]))
+        amounts.add(f'{registered:,}')
+        rows=[]
+        transfer=[]
+        for number,body in pages.items():
+            for event in re.finditer(r'(20\d{2}年\d{1,2}月)，([^。]{4,245})。([^。]{0,110}股本总额变更为([\d,]+)股)。',body):
+                row=(number,*event.groups())
+                if event[1].startswith(distribution[1]+'年') and '资本公积金转增股本' in event[2]:
+                    transfer.append(row)
+                if event[4] in amounts:
+                    rows.append(row)
+        if len(transfer)!=1:
+            continue
+        if transfer[0][4] not in amounts:
+            amounts.add(transfer[0][4])
+            rows.extend(transfer)
+        if len(charter)==1 and {row[4] for row in rows}==amounts and len(rows)==len(amounts):
+            witnesses.append((sid,charter[0],rows))
+    if len(witnesses)!=1:
+        return section
+    sid,profile,rows=witnesses[0]
+    details=[]
+    for number,date,action,_,shares in sorted(rows,key=lambda row:(row[0], int(row[1][:4]),int(row[1][5:-1]))):
+        if new_issue:=re.search(r'非公开发行股票([\d,]+)股',action):
+            event=f'非公开发行人民币普通股{new_issue[1]}股'
+        elif cancelled:=re.search(r'([\d,]+)股限制性股票实施回购注销',action):
+            event=f'回购注销{cancelled[1]}股限制性股票后'
+        elif '资本公积金转增股本' in action:
+            event='股东大会通过转增安排，转增完成后'
+        elif '已满足行权条件' in action:
+            event='该次行权完成后'
+        else:
+            return section
+        details.append(f'{date}{event}，股本为{shares}股（募集说明书 PDF 第 {number} 页）。[{sid}]')
+    if not any(line.startswith(month+'回购注销') for line in details):
+        return section
+    revised=(''.join(details)+'\n\n'
+             f'{vote_date}股东大会通过登记注册资本变更议案（股东大会决议 PDF 第 {vote_page} 页）。[{vote}]'
+             f'募集说明书列示注册资本与实缴资本均为{claim["capital"]}万元（募集说明书 PDF 第 {profile} 页）。[{sid}]'
+             '确切工商办结日待核。后续登记和控股股东持股见第2章。')
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+def verified_history_registration_rewrite(section,finding,target,sources,indexed_ids,cutoff=''):
+    old=finding['text'].strip()
+    if not (_EARLY_REGISTRATION.search(old) and _REGISTRATION_LEDGER_RECAP.search(old)):
+        return False
+    revised=project_early_registration_history(old,target,sources,cutoff,indexed_ids=indexed_ids)
+    revised=project_capital_distribution_timing(revised,target,sources,cutoff,indexed_ids=indexed_ids)
+    revised=project_history_rename_timing(revised,target,sources,cutoff,indexed_ids=indexed_ids)
+    revised=project_history_registration_ledger(revised,target,sources,cutoff,indexed_ids=indexed_ids)
+    return revised!=old and revised in section
+
+
+_HISTORICAL_CONSOLIDATION_RECAP = re.compile(
+    r'根据《(?P<issuer>[^。\n]+?)(?P<year>20\d{2})年半年度报告》第\d+页披露内容，'
+    r'公司在(?P=year)年上半年无重大导致合并范围变更的历史遗留事项或新发交易：'
+    r'非同一控制下企业合并、同一控制下企业合并、反向购买均不适用；本期不存在丧失子公司控制权的交易或事项；'
+    r'也不存在通过多次交易分步处置对子公司投资且在本期丧失控制权的情形；除上述情况外，无其他原因导致的合并范围变动。'
+    r'这表明在(?P=year)年上半年这一特定报告期内，公司的股权结构和合并报表范围保持稳定，'
+    r'未发生因并购重组或资产剥离引发的重大结构性变化。'
+)
+_EARLY_CLOUD_GROWTH_CAUSE = (
+    '在历史沿革中，公司曾面临传统业务与转型之间的矛盾。资料显示，由于国内云计算早期发展环境及公司传统产品销售模式的影响，'
+    '云计算和互联网平台所需的免费策略聚集用户模式与公司原有业务存在冲突，这曾是制约公司平台用户数增长速度及向互联网模式转型的重要原因。'
+)
+
+
+def project_history_consolidation_scope(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Give the consolidation note its own period and avoid inferring ownership stability."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    claim=_HISTORICAL_CONSOLIDATION_RECAP.search(section)
+    if not claim or claim['issuer']!=target:
+        return section
+    year=claim['year']
+    witnesses=set()
+    for sid,pages in _exchange_pages(sources,cutoff):
+        if indexed_ids is not None and sid not in indexed_ids:
+            continue
+        if not re.search(re.escape(match_compact(target+year+'年半年度报告'))+r'(?!摘要)',match_compact(pages[1])):
+            continue
+        for page,raw in pages.items():
+            body=match_compact(raw)
+            if not all(label+'□适用√不适用' in body for label in ('非同一控制下企业合并','同一控制下企业合并','反向购买')):
+                continue
+            disposal=match_compact(pages.get(page+1,''))
+            if ('本期是否存在丧失子公司控制权的交易或事项□适用√不适用' in disposal
+                    and '通过多次交易分步处置对子公司投资且在本期丧失控制权的情形□适用√不适用' in disposal
+                    and re.search(r'其他原因导致的合并范围变动[^：]+：□适用√不适用',disposal)):
+                witnesses.add((sid,page))
+    if len(witnesses)!=1:
+        return section
+    sid,page=witnesses.pop()
+    updated=(f'{year}年半年报的合并范围附注将非同一控制下合并、同一控制下合并及反向购买均列为不适用'
+             f'（半年报 PDF 第 {page} 页）。[{sid}]同期处置子公司导致丧失控制权、分步处置及其他合并范围变化也列为不适用'
+             f'（半年报 PDF 第 {page+1} 页）。[{sid}]这些条目反映当期并表范围，股东持股变化见第2章。')
+    section=section[:claim.start()]+updated+section[claim.end():]
+    return section.replace(_EARLY_CLOUD_GROWTH_CAUSE,
+        '早期云服务转型的经营节点见本章时间线。现有公开材料不足以量化免费获客对平台用户增长的影响。',1)
+
+
+def project_capital_distribution_timing(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Use the implementation disclosure date and the reported share total."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    claim = _SHARE_CAPITAL_CHANGE_RECAP.search(section)
+    if not claim:
+        return section
+    witnesses=set()
+    for sid,pages in _exchange_pages(sources,cutoff):
+        if indexed_ids is not None and sid not in indexed_ids:
+            continue
+        if match_compact(target+claim['year']+'年半年度报告') not in match_compact(pages[1]):
+            continue
+        date=re.escape(claim['year']+'年'+claim['month']+'月')+r'\d{1,2}日'
+        pattern=re.compile(
+            rf'于(?P<day>{date})披露了?《公司(?P<cycle>20\d{{2}})年?年度权益分派实施公告》'
+            r'[^。]+?转增(?P<increase>[\d,]+)股，本次分配后总股本为'+re.escape(claim['shares'])+'股'
+        )
+        for page,text in pages.items():
+            found=pattern.search(match_compact(text))
+            if found:
+                witnesses.add((sid,page,found['day'],found['cycle'],found['increase']))
+    if len(witnesses)!=1:
+        return section
+    sid,page,day,cycle,shares=witnesses.pop()
+    revised=(f'{day}披露{cycle}年度权益分派实施公告，半年报列转增{shares}股，'
+             f'分派后总股本为{claim["shares"]}股（半年报 PDF 第 {page} 页）[{sid}]')
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+
+_HISTORICAL_COSTS = re.compile(
+    r'(?m)^(?P<cash>1\. \*\*经营现金流\*\*：[^\n]+\n)?'
+    r'2\. \*\*费用高企\*\*：(?P<start>20\d{2})[-—](?P<end>20\d{2})年期间费用占营收比重分别为'
+    r'(?P<ratio>\d+\.\d+%、\d+\.\d+%和\d+\.\d+%)，[^\n]+\n'
+    r'3\. \*\*人员收缩\*\*：员工数量从(?P=start)年末的(?P<employees_first>[\d,]+)人降至'
+    r'(?P=end)年末的(?P<employees_last>[\d,]+)人，[^\n]+\n'
+    r'4\. \*\*研发投入\*\*：研发费用持续高位（(?P=start)[-—](?P=end)年分别为'
+    r'(?P<research>\d+\.\d+亿、\d+\.\d+亿、\d+\.\d+亿元)），占营收比重升至(?P<research_share>\d+\.\d+%)。$'
+)
+
+
+def project_growth_cost_comparison(section,target,sources,as_of='',*,indexed_ids=None):
+    """Compare expenses and staffing across the three years covered by one prospectus."""
+    from .company_growth_review import _issuer_prospectus_pages
+
+    claim=_HISTORICAL_COSTS.search(section)
+    if not claim or int(claim['end'])!=int(claim['start'])+2:
+        return section
+    amounts=r'([\d,]+\.\d{2})'
+    column_order=rf'科目{claim["end"]}年末/度{int(claim["start"])+1}年末/度{claim["start"]}年末/度'
+    def read_row(pages,label,criteria,separator=''):
+        pattern=re.compile(label+separator.join([amounts]*3))
+        values={(n,tuple(match.groups())) for n,text in pages.items()
+                if criteria(text) and (match:=pattern.search(text))}
+        return values.pop() if len(values)==1 else (None,())
+    def decimal(x):
+        return Decimal(x.replace(',',''))
+    tables=[]
+    for sid,pages in _issuer_prospectus_pages(sources,target,as_of,indexed_ids):
+        page,fees_desc=read_row(pages,'期间费用合计',lambda text:column_order in text and '期间费用=销售费用+管理费用+财务费用+研发费用' in text)
+        if page is None:
+            continue
+        text=pages[page]
+        revenue=re.search(r'近三年，发行人营业收入分别为'+amounts+'万元、'+amounts+'万元和'+amounts+'万元',text)
+        rd_page,research_desc=read_row(pages,'研发费用',lambda text:column_order in text)
+        staff=re.compile(rf'{claim["start"]}[-—]{claim["end"]}年末，发行人人员数量分别为'
+                         r'([\d,]+)、([\d,]+)和([\d,]+)')
+        employees={(n,match.groups()) for n,text in pages.items() if (match:=staff.search(text))}
+        if not revenue or any(decimal(value)<=0 for value in revenue.groups()) or rd_page is None or len(employees)!=1:
+            continue
+        staff_page,headcount=employees.pop()
+        fees=fees_desc[::-1]
+        research=research_desc[::-1]
+        rates=[f'{decimal(expense)*100/decimal(sales):.2f}%' for expense,sales in zip(fees,revenue.groups())]
+        if (rates!=re.findall(r'\d+\.\d+%',claim['ratio']) or (headcount[0],headcount[-1])!=(claim['employees_first'],claim['employees_last'])
+                or [f'{decimal(amount)/10000:.2f}' for amount in research]!=re.findall(r'\d+\.\d+',claim['research'])
+                or f'{decimal(research[-1])*100/decimal(revenue[3]):.2f}%'!=claim['research_share']):
+            continue
+        rows=list(zip(range(int(claim['start']),int(claim['end'])+1),fees,rates,research,headcount))
+        tables.append((sid,page,rd_page,staff_page,rows))
+    if len(tables)!=1:
+        return section
+    sid,page,rd_page,staff_page,rows=tables[0]
+    table='\n'.join(_table(
+        ['年度','期间费用（万元）','费用占营收','研发费用（万元）','期末员工（人）'],
+        [[f'{year}年',fees,ratio,rd,count] for year,fees,ratio,rd,count in rows],
+    ))
+    revised = (
+        '**期间费用、研发费用及期末人员**\n\n'+table+'\n\n'
+        f'期间费用包含销售、管理、财务和研发费用。费用率按同期营业收入计算（募集说明书 PDF 第 {page} 页）。[{sid}]'
+        f'研发费用见募集说明书 PDF 第 {rd_page} 页。[{sid}]'
+        f'期末人员见募集说明书 PDF 第 {staff_page} 页。[{sid}]'
+        f'期间费用占营收比例由{rows[0][2]}升至{rows[-1][2]}。人员为期末存量，变动原因需与人员流动资料对照。'
+    )
+    if claim['cash']:
+        revised=claim['cash'].removeprefix('1. ').rstrip()+'\n\n'+revised
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+
+_HISTORY_SUBSIDY = re.compile(
+    r'政府补助方面，(?P<year>20\d{2})年计入当期损益的补助为(?P<current>\d+\.\d+)亿元，'
+    r'较(?P<prior>20\d{2})年的(?P<previous>\d+\.\d+)亿元有所下降。'
+)
+
+
+def project_history_subsidy(section,target,sources,as_of='',*,indexed_ids=None):
+    """Use the government subsidy note rather than the broader other-income line."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    claim=_HISTORY_SUBSIDY.search(section)
+    if not claim or int(claim['prior'])+1!=int(claim['year']):
+        return section
+    witnesses=set()
+    for sid,pages in _exchange_pages(sources,as_of):
+        if indexed_ids is not None and sid not in indexed_ids:
+            continue
+        if not re.search(re.escape(match_compact(target+claim['year']+'年年度报告'))+r'(?!摘要)',match_compact(pages[1])):
+            continue
+        for n,raw in pages.items():
+            text=match_compact(raw)
+            if '计入当期损益的政府补助' not in text or '单位：元币种：人民币' not in text:
+                continue
+            totals=re.findall(r'(?m)^\s*合计\s+([\d,]+)\s+([\d,]+)\s*$',match_text(raw))
+            for current,prior in totals:
+                if [f'{Decimal(x.replace(",",""))/100000000:.2f}' for x in (current,prior)]==[claim['current'],claim['previous']]:
+                    witnesses.add((sid,n,current,prior))
+    if len(witnesses)!=1:
+        return section
+    sid,n,current,prior=witnesses.pop()
+    revised=(f'{claim["year"]}年计入当期损益的政府补助为{current}元，'
+             f'{claim["prior"]}年为{prior}元（年报 PDF 第 {n} 页）。[{sid}]')
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+
+_HISTORICAL_CONTINGENCY = re.compile(
+    r'(?m)^募集说明书披露，截至(?P<year>20\d{2})年末发行人无重大未决诉讼或重大未决仲裁'
+    r'（PDF 第 \d+ 页）。\[(?P<prospectus>E-[0-9A-F]{12})\]已核具体案件及其状态见第9章。'
+    r'募集说明书“其他需说明的安排”标注为“无”，且截至(?P=year)年末不存在被关联方非经营性占用资金、对外担保及重大未决诉讼仲裁情况。'
+    r'公司设有内部审计与监察机制负责内控评价及违规调查。潜在风险及不确定性因素包括：\n'
+    r'1\. \*\*商誉减值\*\*：截至(?P=year)年末商誉原值(?P<goodwill>[\d.]+)亿元，累计计提减值准备(?P<impairment>[\d.]+)亿元，[^\n]+\n'
+    r'2\. \*\*应收账款坏账\*\*：(?P=year)年末坏账准备余额(?P<receivable>[\d.]+)亿元，金额较大。\n'
+    r'3\. \*\*承诺事项\*\*：截至(?P=year)年末资本承诺(?P<capital>[\d,.]+)万元，投资承诺(?P<invest>[\d,.]+)万元。\n'
+    r'4\. \*\*受限资产\*\*：受限资产合计(?P<restricted>[\d,.]+)万元，占净资产比例(?P<rate>[\d.]+)%。$'
+)
+
+
+def project_dated_contingencies(section,target,sources,as_of='',*,indexed_ids=None):
+    """Keep the issuer's dated contingency disclosure separate from balances and later cases."""
+    from .company_growth_review import _exchange_pages, _issuer_prospectus_pages
+    from .company_text import match_compact
+
+    claim=_HISTORICAL_CONTINGENCY.search(section)
+    if not claim:
+        return section
+    year=claim['year']
+    def rounded(value):
+        return f'{Decimal(value.replace(",",""))/100000000:.2f}'
+    debt = (
+        f'截至{year}年末，发行人不存在被控股股东及其他关联方非经营性占用资金的情况',
+        f'截至{year}年末，发行人不存在对外担保事项',
+        f'截至{year}年末，发行人无重大未决诉讼或重大未决仲裁',
+        f'资本承诺{claim["capital"]}', f'投资承诺{claim["invest"]}',
+        f'受限资产合计{claim["restricted"]}万元，占期末净资产的比例为{claim["rate"]}%'
+    )
+    prospectus=[(sid,n) for sid,pages in _issuer_prospectus_pages(sources,target,as_of,indexed_ids)
+                if sid==claim['prospectus'] for n,text in pages.items() if all(term in text for term in debt)]
+    if len(prospectus)!=1:
+        return section
+    amount=r'([\d,]+)'
+    accounts=set()
+    for sid,pages in _exchange_pages(sources,as_of):
+        if indexed_ids is not None and sid not in indexed_ids:
+            continue
+        if not re.search(re.escape(match_compact(target+year+'年年度报告'))+r'(?!摘要)',match_compact(pages[1])):
+            continue
+        raw_exp=r'(?m)^\s*合计\s+'+amount+r'\s+'+amount+r'\s*$'
+        for n,page in pages.items():
+            if not all(term in match_compact(page) for term in ('商誉账面原值','商誉减值准备')):
+                continue
+            origins=re.findall(raw_exp,match_text(page))
+            provisions=re.findall(r'(?m)^\s*合计\s+'+amount+r'\s+'+amount+r'\s+'+amount+r'\s*$',match_text(pages.get(n+1,'')))
+            receivables=[]
+            for receivable_page,text in pages.items():
+                raw=match_text(text)
+                table=raw.partition('坏账准备的情况')[2].partition('其中本期坏账准备收回或转回金额重要的')[0]
+                total=table.rpartition('合计')[2].strip()
+                values=re.fullmatch(r'(?:(?:-\s*)?[\d,]+\s+){5}'+amount,total)
+                if values and rounded(values[1])==claim['receivable']:
+                    receivables.append((receivable_page,values[1]))
+            for original,_ in origins:
+                for _,_,provision in provisions:
+                    if (rounded(original),rounded(provision))==(claim['goodwill'],claim['impairment']) and len(receivables)==1:
+                        accounts.add((sid,n,original,provision,*receivables[0]))
+    if len(accounts)!=1:
+        return section
+    issuer_id,goodwill_page,goodwill,impairment,receivable_page,receivable=accounts.pop()
+    bond_id,bond_page=prospectus[0]
+    revised = (
+        f'募集说明书披露，截至{year}年末，发行人无对外担保、无重大未决诉讼或仲裁，'
+        f'也未列控股股东及其他关联方对发行人的非经营性资金占用（PDF 第 {bond_page} 页）。[{bond_id}]'
+        '其后已核的具体案件及状态见第9章。\n\n'
+        f'截至{year}年末，商誉账面原值{goodwill}元，累计减值准备{impairment}元'
+        f'（年报 PDF 第 {goodwill_page}、{goodwill_page+1} 页）。[{issuer_id}]'
+        f'应收账款坏账准备为{receivable}元（年报 PDF 第 {receivable_page} 页）。[{issuer_id}]\n\n'
+        f'同一期末，资本承诺{claim["capital"]}万元、投资承诺{claim["invest"]}万元。'
+        f'受限资产{claim["restricted"]}万元，占期末净资产{claim["rate"]}%，主要为货币资金'
+        f'（募集说明书 PDF 第 {bond_page} 页）。[{bond_id}]'
+    )
+    updated=section[:claim.start()]+revised+section[claim.end():]
+    duplicate=(f'截至{year}年末，公司无对外担保、无重大未决诉讼或仲裁，'
+               f'受限资产占净资产比例较低（{claim["rate"]}%）。')
+    return updated.replace(duplicate,'',1)
+
+
+
+_HISTORICAL_CHARTER_DISPUTE = re.compile(
+    r'根据《(?P<issuer>[^》\n]+?)章程》第(?P<article>[一二三四五六七八九十百]+)条规定，'
+    r'公司建立了针对股东会、董事会决议效力的争议解决机制。若决议内容违反法律、行政法规，股东有权请求法院认定无效；'
+    r'若召集程序、表决方式违规或内容违反章程，股东可在决议作出之日起六十日内请求撤销。'
+    r'在法院作出最终判决前，相关方应当执行股东会决议，以确保公司正常运作。'
+    r'这一制度安排明确了公司在面对内部治理争议时的合规边界和处理流程，但具体案件及状态见第9章。'
+)
+
+
+def project_history_charter_disputes(section,target,sources,as_of='',*,indexed_ids=None):
+    """Cite the shareholder-approved clause, including its qualification on minor defects."""
+    from .company_interim_governance import _approved_charters
+    from .company_text import match_compact
+
+    claim=_HISTORICAL_CHARTER_DISPUTE.search(section)
+    if not claim or claim['issuer']!=target:
+        return section
+    witnesses=set()
+    for sid,pages,_,_,_,vote,vote_page,day in _approved_charters(target,sources,as_of,indexed_ids):
+        for page,raw in pages.items():
+            body=match_compact(raw)
+            if all(piece in body for piece in (
+                    f'第{claim["article"]}条公司股东会、董事会的决议内容违反法律、行政法规的，股东有权请求人民法院认定无效',
+                    '股东可以自决议作出之日起六十日内，请求人民法院撤销',
+                    '会议的召集程序或者表决方式仅有轻微瑕疵，对决议未产生实质影响的除外',
+                    '在人民法院作出撤销决议等判决或者裁定前，相关方应当执行股东会决议')):
+                witnesses.add((sid,page,vote,vote_page,day))
+    if len(witnesses)!=1:
+        return section
+    sid,page,vote,vote_page,day=witnesses.pop()
+    revised=(
+        f'{day}股东会通过章程修订（股东会决议 PDF 第 {vote_page} 页）。[{vote}]'
+        f'该版第{claim["article"]}条规定，股东会或董事会决议内容违反法律、行政法规时，股东可请求法院认定无效。'
+        '因召集、表决程序或决议内容违反有关规定而申请撤销，期限自决议作出起六十日。'
+        '召集程序或表决方式仅有轻微瑕疵且对决议无实质影响的，属于该条列明的例外。'
+        '在法院作出撤销决议等判决或裁定前，相关方应执行股东会决议'
+        f'（章程 PDF 第 {page} 页）。[{sid}]具体案件及状态见第9章。'
+    )
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+
+_HISTORICAL_LISTING_STATUS = re.compile(
+    r'关于H股发行并上市的事项，(?:截至(?P<notice>20\d{2}年\d{1,2}月\d{1,2}日)披露时点，'
+    r'仍处于申请更新阶段，最终能否成功上市取决于监管机构的批准情况，该事项本身构成当前的主要待决事项。'
+    r'|公司(?P<month>\d{1,2})月公告披露已更新申请，详细程序及融资结果的核验边界见第10、12章。'
+    r'\[(?P<evidence>E-[0-9A-F]{12})\])'
+)
+_HISTORY_LISTING_DATE = r'20\d{2}年\d{1,2}月\d{1,2}日'
+_HISTORICAL_LISTING_TIMELINE = re.compile(
+    rf'根据(?P<notice>{_HISTORY_LISTING_DATE})发布的进展公告，公司于(?P<submitted>{_HISTORY_LISTING_DATE})向香港联交所递交了本次发行的申请，'
+    rf'并于同日刊登了申请资料；随后于(?P<first>{_HISTORY_LISTING_DATE})及(?P<latest>{_HISTORY_LISTING_DATE})分别更新了发行申请及部分公司信息和财务数据。'
+    r'(?P<assessment>目前该事项处于进行中状态，尚需取得相关监管机构批准，存在不确定性。)'
+)
+
+
+def project_history_listing_progress(section,target,sources,as_of='',*,indexed_ids=None):
+    """Ground the historical listing recap in the issuer's dated progress notice."""
+    from .company_growth_review import _exchange_pages
+    from .company_source_review import evidence_id
+    from .company_text import match_compact
+
+    claim=_HISTORICAL_LISTING_STATUS.search(section)
+    timeline=_HISTORICAL_LISTING_TIMELINE.search(section)
+    if not claim and not timeline:
+        return section
+    issuer=match_compact(target)
+    published={evidence_id(source): tuple(map(int, found.groups())) for source in sources
+               if (found:=re.search(r'/(20\d{2})-(\d{2})-(\d{2})/',str(get(source,'url') or '')))}
+    def date_tuple(value):
+        return tuple(map(int,re.findall(r'\d+',value)))
+
+    witnesses=set()
+    timeline_witnesses=set()
+    later_record=False
+    for sid,pages in _exchange_pages(sources,as_of):
+        if ((indexed_ids is not None and sid not in indexed_ids)
+                or (claim and claim['evidence'] and sid!=claim['evidence'])):
+            continue
+        cover=match_compact(pages[1])
+        if (timeline and issuer in cover and re.search(r'h股[^。]{0,35}(?:发行结果|配发结果|上市完成)',cover)
+                and published.get(sid, ()) >= date_tuple(timeline['latest'])):
+            later_record=True
+        if issuer+'关于发行h股并上市的进展公告' not in cover:
+            continue
+        events=[(tuple(map(int,event.groups())),number) for number,page in pages.items()
+                for event in re.finditer(r'于(20\d{2})年(\d{1,2})月(\d{1,2})日向香港联交所更新了发行申请',
+                                         match_compact(page))]
+        conditions=[number for number,page in pages.items()
+                    if all(term in match_compact(page) for term in ('尚需取得香港证监会和香港联交所','批准、核准或备案'))]
+        if not events or len(conditions)!=1 or sid not in published:
+            continue
+        changed,number=max(events)
+        if changed>published[sid]:
+            continue
+        if timeline:
+            if (date_tuple(timeline['notice'])==published[sid] and date_tuple(timeline['latest'])==changed
+                    and date_tuple(timeline['first']) in {event for event,_ in events}
+                    and timeline['submitted']+'向香港联交所递交了本次发行的申请' in cover):
+                timeline_witnesses.add(sid)
+        if not claim:
+            continue
+        if claim['notice'] and tuple(map(int,re.findall(r'\d+',claim['notice'])))!=published[sid]:
+            continue
+        year,month,date=changed
+        if claim['month'] and int(claim['month'])!=month:
+            continue
+        day=f'{year}年{month}月{date}日'
+        witnesses.add((sid,day,number,conditions[0]))
+    if timeline and not later_record and len(timeline_witnesses)==1:
+        sid=timeline_witnesses.pop()
+        revised=(f'该公告列明后续所需监管批准、核准或备案。报告截至日尚未核得完成发行或到账的原件。[{sid}]')
+        section=section[:timeline.start('assessment')]+revised+section[timeline.end('assessment'):]
+        claim=_HISTORICAL_LISTING_STATUS.search(section)
+    if not claim or len(witnesses)!=1:
+        return section
+    sid,day,update,permit=witnesses.pop()
+    revised=(f'{day}，公司向香港联交所更新H股发行申请（进展公告 PDF 第 {update} 页）。[{sid}]'
+             f'该公告列明仍需取得有关批准、核准或备案（PDF 第 {permit} 页）。[{sid}]'
+             '审批与发行结果见第10、12章。')
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+_REGISTRY_RENAME_TIMING = re.compile(
+    r'(?P<year>20\d{2})年初，公司名称由“(?P<former>[^”\n]+)”变更为“(?P<current>[^”\n]+)”，'
+    r'标志着从传统管理软件向互联网化发展的战略转型。'
+)
+
+
+def project_history_rename_timing(section,target,sources,as_of='',*,indexed_ids=None):
+    from .company_growth_review import _exchange_pages
+    from .company_history_timeline_originals import _corporate_rename, _name_changes
+
+    claim=_REGISTRY_RENAME_TIMING.search(section)
+    code=re.search(r'股票代码(?:为)?(\d{6})',section)
+    if not claim or claim['current']!=target or not code:
+        return section
+    originals=[(sid,pages) for sid,pages in _exchange_pages(sources,as_of)
+               if indexed_ids is None or sid in indexed_ids]
+    event={'label':f'更名为{target}','date_label':claim['year']}
+    decision=_corporate_rename(event,target,originals)
+    if len(decision)!=1 or decision[0][1]!=claim['former']:
+        return section
+    day,former,_,_,_,sid,(page,)=decision[0]
+    revised=(f'{day}股东大会通过名称变更议案，公司由{former}更名为{target}'
+             f'（年报 PDF 第 {page} 页）。[{sid}]')
+    before=former.removesuffix('股份有限公司')
+    after=target.split('科技股份有限公司',1)[0]
+    short=[row for row in _name_changes(sources,as_of,code[1],before,after)
+           if indexed_ids is None or row[1] in indexed_ids]
+    if len(short)==1:
+        effective,alias_id,alias_page=short[0]
+        revised+=(f'{effective}证券简称由“{before}”改为“{after}”'
+                  f'（上交所市场资料 PDF 第 {alias_page} 页）。[{alias_id}]')
+    return section[:claim.start()]+revised+section[claim.end():]
+
+
+def align_history_issuer_scope(section, sources, target, indexed_ids, case_section):
+    """Keep the shareholder's accounts and dated case disclosures in scope."""
+    from .company_diligence import exchange
+    from .company_evidence import document_pages
+    from .company_source_review import evidence_id
+
+    shareholder=re.compile(
+        r'控股股东(?P<owner>[\u4e00-\u9fff（）()]+?公司)(?P<year>20\d{2})年净利润为'
+        r'(?P<amount>-?\d+(?:\.\d+)?)亿元[，,]提示集团层面盈利压力。')
+    blankets=('本次资料范围内未见披露重大历史遗留问题、未决诉讼或行政处罚。',
+              '本次本次已核对的资料中尚未见到实际发生过的具体历史遗留诉讼或未决事项。',
+              '本次已核对的资料中尚未见到实际发生过的具体历史遗留诉讼或未决事项。')
+    signed_case=bool(re.search(r'(?m)^\|[^\n]*(?:判决|裁定)[^\n]*\[E-[0-9A-F]{12}\][^\n]*\|',case_section))
+    owner_matches=list(shareholder.finditer(section))
+    if not owner_matches and not (signed_case and any(blanket in section for blanket in blankets)):
+        return section,[]
+    summons={}
+    owner_accounts=defaultdict(set)
+    for source in sources:
+        sid=evidence_id(source)
+        raw,origin=source_body(source)
+        meta=get(source,'source_metadata',{}) or {}
+        cover=compact(raw[:1000])
+        if (sid not in indexed_ids or origin=='discovery_summary'
+                or meta.get('entity_validation') in {'rejected','ambiguous','related_entity_context'}
+                or not (exchange(source) or meta.get('pdf_signature_verified') is True)
+                or '发行人'+compact(target) not in cover or '募集说明书' not in cover):
+            continue
+        for page in document_pages(source):
+            text=compact(page['text'])
+            pending=re.search(r'截至(20\d{2})年末[，,]发行人无重大未决诉讼或重大未决仲裁',text)
+            if pending:
+                summons.setdefault(pending[1],set()).add((sid,page['page']))
+            for m in owner_matches:
+                owner=compact(m['owner'])
+                if re.search(r'控股股东[^。]{0,55}'+re.escape(owner),text) and re.search(
+                        re.escape(m['year'])+r'年度营业收入为[^。]{0,40}净利润为'
+                        +re.escape(m['amount'])+r'亿元',text):
+                    owner_accounts[m[0]].add((sid,page['page']))
+    archive=[]
+    blocks=section.split('\n\n')
+    prior_case_scope='已核具体案件及其状态见第9章' in section
+    for index,block in enumerate(blocks):
+        if block.lstrip().startswith(('据原文披露','>','|')):
+            continue
+        revised=block
+        for m in shareholder.finditer(block):
+            if owner_accounts.get(m[0]):
+                sid,page=min(owner_accounts[m[0]])
+                revised=revised.replace(m[0],f'{m["owner"]}{m["year"]}年度净利润为{m["amount"]}亿元。'
+                    f'该数来自控股股东自身财务资料（募集说明书 PDF 第 {page} 页）。[{sid}]',1)
+        blanket=next((phrase for phrase in blankets if phrase in block),'')
+        if blanket and signed_case and len(summons)==1:
+            year=next(iter(summons))
+            sid,page=min(summons[year])
+            note=(f'募集说明书披露，截至{year}年末发行人无重大未决诉讼或重大未决仲裁'
+                  f'（PDF 第 {page} 页）。[{sid}]已核具体案件及其状态见第9章。')
+            if blanket!=blankets[0] and prior_case_scope:
+                note='具体案件及状态见第9章。'
+            revised=revised.replace(blanket,note,1)
+            prior_case_scope=True
+        if revised!=block:
+            blocks[index]=revised
+            archive.append(block)
+    return '\n\n'.join(blocks),archive
+
+
+def verified_historical_risk_rewrite(section, finding, target, sources, indexed_ids, cutoff, case_section):
+    """Verify the full earlier risk passage after the original-backed reader projections."""
+    from .company_financial_review import align_related_funds_across_chapters
+    from .company_growth_review import align_growth_disclosures
+    from .company_historical_risks import project_historical_risk_evidence, project_personnel_penalty_scope
+    from .company_pledge_disclosure import qualify_historical_pledge_dates
+
+    heading='### 历史遗留事项与核验边界\n\n'
+    old=finding['text'].strip()
+    if not case_section or not all(label in old for label in ('其他需说明的安排','决议效力的争议解决机制')):
+        return False
+    dated,previous=align_history_issuer_scope(heading+old,sources,target,indexed_ids,case_section)
+    if not previous:
+        return False
+    checked=project_dated_contingencies(dated,target,sources,cutoff,indexed_ids=indexed_ids)
+    if checked==dated:
+        return False
+    scoped=project_history_charter_disputes(checked,target,sources,cutoff,indexed_ids=indexed_ids)
+    if scoped==checked:
+        return False
+    checked=project_history_consolidation_scope(scoped,target,sources,cutoff,indexed_ids=indexed_ids)
+    checked=project_history_listing_progress(checked,target,sources,cutoff,indexed_ids=indexed_ids)
+    checked=qualify_historical_pledge_dates(checked,target,sources,cutoff,index=indexed_ids)
+    checked=align_growth_disclosures(checked,target,sources,cutoff,indexed_ids=indexed_ids)
+    checked=project_historical_risk_evidence({3:checked},target,sources,cutoff,indexed_ids=indexed_ids)[3]
+    checked=project_personnel_penalty_scope(checked,3,target,sources,cutoff,indexed_ids=indexed_ids)
+    checked,_=align_related_funds_across_chapters(checked,3,sources,target,indexed_ids)
+    return compact(checked.removeprefix(heading)) in compact(section)
+
+
 def render_history(package):
     events=[r for r in package['facts'] if r['kind']=='event']
     performance=[r for r in package['facts'] if r['kind']=='performance']

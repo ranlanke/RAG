@@ -73,12 +73,13 @@ def test_summary_uses_latest_checked_fields_and_preserves_comparison_scope():
     bench={**base,'evidence_id':'E-333333ABCDEF','source_url':'https://example.com/stats','kind':'benchmark','metric':'动力电池使用量份额',
            'value':'15.1%','unit':'%','period':'2026年1—8月','basis':'全球注册口径；不等同整车份额','entity':'甲公司','target_row':True}
     packages={'assessment':{'financial_observations':[old]+financial,'dimensions':[{'id':'funding','records':[fund]}]},
-              'reputation':{'facts':[bench,{**bench,'target_row':False,'entity':'乙公司','value':'39.4%'},
+              'reputation':{'facts':[bench,{**bench,'evidence_id':'E-444444ABCDEF','target_row':False,'entity':'乙公司','value':'39.4%'},
                                        {**bench,'target_row':False,'entity':'丙公司','period':'2025年'}]}}
     p=build_company_summary_package({'facts':[]},'甲公司',chapter_packages=packages)
     text=fallback_company_summary(SimpleNamespace(target_name='甲公司'),p)
     assert '999.00' not in text and '100.00万元' in text and '100百万港元' in text
     assert '甲公司' in text and '乙公司' in text and '丙公司' not in text and '不等同整车份额' in text
+    assert '[E-333333ABCDEF][E-444444ABCDEF]' in text
     assert summary_errors(text,p)==[]
 
 
@@ -203,4 +204,6 @@ def test_assessment_renders_the_completed_funding_amount_not_only_a_positive_sco
     record['evidence_quote']=record['fact']
     packet=build_assessment_package({'facts':[record]},ROOT,[source],intake={'as_of_date':'2026-10-20'})
     text=render_assessment(packet)
-    assert '2025-03-11' in text and '1,200万元' in text and '原文融资事实及净额' in text
+    assert '融资结果及金额（原币种）' in text
+    assert any(line.startswith('| 2025-03-11 |') and '净额' in line and '1,200万元' in line
+               for line in text.splitlines())

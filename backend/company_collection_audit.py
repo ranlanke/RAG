@@ -5,11 +5,45 @@ from collections import Counter
 from urllib.parse import urlparse
 
 from search_results import canonical_source_url
+from company_flow_state import fingerprint
 from report_agents.company_governance import get
 from report_agents.company_text import match_compact
 
-VERSION='company-collection-audit-v2-retained-provider-text'
+VERSION='company-collection-audit-v3-web-receipts'
 EXCHANGES=('hkexnews.hk','cninfo.com.cn','szse.cn','sse.com.cn','sec.gov')
+
+
+def web_query_receipt(query_item, results):
+    request=query_item.get('company_web_request')
+    if not request:
+        return None
+    audit=query_item.get('search_result_audit') or {}
+    states={name:{key:value[key] for key in ('status','result_count','http_status') if key in value}
+            for name,value in (audit.get('engine_states') or {}).items()}
+    if not states and request.get('single_provider') and results:
+        states[request['single_provider']]={'status':'returned','result_count':len(results)}
+    statuses={value.get('status') for value in states.values()}
+    failed=query_item.get('person_search_status')=='failed'
+    incomplete=bool(statuses & {'failed','not_queried'})
+    no_available_engine=bool(states) and statuses <= {'failed','not_queried','not_configured','not_selected'}
+    if failed or no_available_engine:
+        status='unavailable'
+    elif incomplete:
+        status='partial'
+    elif results:
+        status='returned_candidates'
+    elif 'returned' in statuses or audit.get('status') in {'success','completed','empty'}:
+        status='returned_no_candidates'
+    else:
+        status='unverified_empty'
+    return {'query':request['query'],'module':query_item.get('module') or 'general',
+            'question_id':query_item.get('gap_question_id'),
+            'expected_fields':list(query_item.get('expected_fields') or []),
+            'requirement_scope_sha256':query_item.get('company_requirement_scope_sha256'),
+            'request':request,
+            'request_sha256':fingerprint(request),'result_sha256':fingerprint(list(results)),
+            'candidate_count':len(results),'status':status,'engine_states':states,
+            'aggregate_cache_hit':bool(query_item.get('company_query_reused'))}
 
 
 def available_provider_original(item):
@@ -48,6 +82,16 @@ def module_host_counts(sources,target='',issuer_hosts=()):
 class CollectionAudit:
     def __init__(self,target,as_of=''):
         self.target=target;self.as_of=as_of;self.rows={};self.lock=threading.RLock()
+        self.web_query_receipts=[]
+
+    def record_web_queries(self,batches):
+        receipts=[]
+        for query_item,results in batches:
+            receipt=web_query_receipt(query_item,results)
+            if receipt is not None:
+                receipts.append(receipt)
+        self.web_query_receipts.extend(receipts)
+        return receipts
 
     def candidate(self,item,query,module):
         url=str(item.get('url') or '')
@@ -77,6 +121,7 @@ class CollectionAudit:
         with self.lock:
             rows=[{**r,'events':list(r['events']),'archived_source_id':archived.get(r['canonical_url'])} for r in self.rows.values()]
         return {'version':VERSION,'target_name':self.target,'as_of_date':self.as_of,'candidates':rows,
+                'web_query_receipts':list(self.web_query_receipts),
                 'summary':{'candidate_appearances':len(rows),'canonical_urls':len({r['canonical_url'] for r in rows}),
                            'outcomes':dict(Counter(r['outcome'] for r in rows))},
-                'boundary':'域名预算递延不表示无关或不可用；优先抓取不构成主体、真实性或事实质量验收。'}
+                'boundary':'网页回执仅覆盖所列请求、引擎和返回上限；候选归档和事实验收需分别核对。域名预算递延不表示无关或不可用。'}

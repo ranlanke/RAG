@@ -18,7 +18,7 @@ def test_login_home_and_account_management_start_without_vector_model(tmp_path):
                COMPANY_KNOWLEDGE_LOCAL_STORE=str(tmp_path / 'knowledge'),
                LANGSMITH_TRACING='false', LANGCHAIN_TRACING_V2='false')
     code = '''
-import ipaddress, socket, time, json, sys
+import ipaddress, os, socket, time, json, sys
 started = time.perf_counter()
 lookup = socket.getaddrinfo
 def offline_lookup(host, *args, **kwargs):
@@ -32,8 +32,10 @@ import embedding
 def no_model(): raise AssertionError('Login tried to initialize the dense model')
 embedding._create_dense_embedder = no_model
 from backend.app import app
+import backend.app as app_module
 from fastapi.testclient import TestClient
-from database import SessionLocal
+from sqlalchemy import event, text
+from database import SessionLocal, engine
 from models import User
 import auth
 auth.PBKDF2_ROUNDS = 1000
@@ -50,10 +52,34 @@ with TestClient(app) as client:
     assert client.get('/admin/users', headers=headers).status_code == 200
     assert embedding.embedding_service._embedder is None
     assert 'pymilvus' not in sys.modules and 'grpc' not in sys.modules
-print(json.dumps({'model_unloaded': True, 'vector_sdk_unloaded': True, 'login_home_accounts_ok': True, 'seconds': round(time.perf_counter()-started, 2)}))
+
+os.environ['DATABASE_STARTUP_MODE'] = 'verify'
+def no_startup_writes(*args, **kwargs):
+    raise AssertionError('Verification mode ran a startup write path')
+app_module.init_db = no_startup_writes
+app_module.research_api_module.recover_stale_research_projects = no_startup_writes
+app_module.invitation_cleanup_loop = no_startup_writes
+def require_read(connection, cursor, statement, parameters, context, executemany):
+    assert statement.split()[0].upper() in {'SELECT', 'PRAGMA'}, statement
+event.listen(engine, 'before_cursor_execute', require_read)
+with TestClient(app) as verification:
+    assert verification.get('/version').status_code == 200
+    assert verification.get('/research/home', headers=headers).status_code == 200
+event.remove(engine, 'before_cursor_execute', require_read)
+with engine.begin() as connection:
+    connection.execute(text('DELETE FROM account_schema_versions'))
+try:
+    with TestClient(app):
+        raise AssertionError('Verification mode accepted a missing migration ledger')
+except RuntimeError as exc:
+    assert str(exc) == 'Existing database is missing required account migrations'
+print(json.dumps({'model_unloaded': True, 'vector_sdk_unloaded': True, 'login_home_accounts_ok': True,
+                  'verify_startup_read_only': True, 'incomplete_schema_rejected': True,
+                  'seconds': round(time.perf_counter()-started, 2)}))
 '''
     result = subprocess.run([sys.executable, '-c', code], cwd=root, env=env, text=True,
                             encoding='utf-8', errors='replace', capture_output=True, timeout=90)
     assert result.returncode == 0, result.stderr
     state = json.loads(result.stdout.strip().splitlines()[-1])
     assert state['model_unloaded'] and state['vector_sdk_unloaded'] and state['login_home_accounts_ok']
+    assert state['verify_startup_read_only'] and state['incomplete_schema_rejected']

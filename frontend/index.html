@@ -168,9 +168,14 @@
             <p class="detail-note">每个项目对应一个主要对象；保存资料后，可按需生成和复核。</p>
             <el-form :model="form" label-position="top" class="project-create-form">
               <el-row :gutter="16"><el-col :xs="24" :sm="12"><el-form-item label="项目分类"><el-select v-model="form.workspaceFamily" @change="changeFormFamily" class="full"><el-option v-for="family in workspaceFamilies.filter(f=>f.value!=='all')" :key="family.value" :label="family.label" :value="family.value"></el-option></el-select></el-form-item></el-col><el-col :xs="24" :sm="12"><el-form-item label="主业务类型"><el-select v-model="form.ddType" @change="syncFormReport" class="full"><el-option v-for="type in ddTypes" :key="type" :label="type" :value="type"></el-option></el-select></el-form-item></el-col></el-row>
+              <el-form-item v-if="executionAvailable" label="报告类型"><el-radio-group v-if="formReportOptions.length > 1" v-model="form.targetType" @change="clearReportObject" aria-label="报告类型"><el-radio-button v-for="report in formReportOptions" :key="report.value" :label="report.value">{{report.label}}</el-radio-button></el-radio-group><span v-else class="project-fixed-report">{{formReportOptions[0]?.label}}</span><small>报告类型随业务确定，沿用已有报告流程。</small></el-form-item>
+              <template v-if="executionAvailable && form.targetType === 'company'">
+                <el-form-item label="公司名称" required><el-input v-model="form.companyName" autocomplete="organization" aria-label="公司名称"></el-input></el-form-item>
+                <el-form-item label="统一社会信用代码" required><el-input v-model="form.identifier" aria-label="统一社会信用代码" placeholder="请输入18位统一社会信用代码"></el-input></el-form-item>
+              </template>
+              <template v-else>
               <el-form-item label="项目名称"><el-input v-model="form.projectName" maxlength="120" placeholder="填写本次调查或研究项目名称"></el-input></el-form-item>
               <el-alert v-if="!executionAvailable" :title="capabilityNotice" type="info" :closable="false" class="project-capability-notice"></el-alert>
-              <el-form-item v-if="executionAvailable" label="报告类型"><el-radio-group v-if="formReportOptions.length > 1" v-model="form.targetType" @change="clearReportObject" aria-label="报告类型"><el-radio-button v-for="report in formReportOptions" :key="report.value" :label="report.value">{{report.label}}</el-radio-button></el-radio-group><span v-else class="project-fixed-report">{{formReportOptions[0]?.label}}</span><small>报告类型随业务确定，沿用已有报告流程。</small></el-form-item>
               <el-form-item :label="executionAvailable ? targetPrimaryLabel : form.ddType==='AI应用建设' ? '应用场景 / 服务对象' : '拟调查对象'"><el-input v-model="form.companyName" maxlength="200" :placeholder="executionAvailable ? '填写一个主要调查或研究对象' : '填写项目对象或应用场景'"></el-input></el-form-item>
               <el-form-item v-if="formFocusOptions.length" label="重点模块"><el-checkbox-group v-model="form.focusAreas" class="project-focus-areas"><el-checkbox v-for="area in formFocusOptions" :key="area" :label="area">{{area}}</el-checkbox></el-checkbox-group><small>围绕本项目的主要对象开展核查，不创建其他人物或公司的任务。</small></el-form-item>
               <el-form-item label="项目目标与重点问题"><el-input v-model="form.keyQuestions" type="textarea" :rows="3" maxlength="12000" show-word-limit placeholder="希望核实什么？用于什么决策？"></el-input></el-form-item>
@@ -190,8 +195,9 @@
                 <el-form-item label="检索关键词（每行一个）"><el-input v-model="form.searchQueries" type="textarea" :rows="2"></el-input></el-form-item><el-form-item label="补充重点问题（每行一个）"><el-input v-model="form.focusQuestions" type="textarea" :rows="2"></el-input></el-form-item>
               </details>
               <p v-if="!executionAvailable" class="detail-note">本机草稿仅保存在当前账号的浏览器中，清除网站数据或更换设备后不会同步。</p>
+              </template>
             </el-form>
-          <template #footer><el-button type="primary" size="large" class="full" :loading="submitting" @click="submitTask">{{executionAvailable?'创建项目并保存资料':'保存本机草稿'}}</el-button></template>
+          <template #footer><el-button type="primary" size="large" class="full" :loading="submitting" @click="submitTask">{{executionAvailable ? (form.targetType === 'company' ? '创建任务并开始研究' : '创建项目并保存资料') : '保存本机草稿'}}</el-button></template>
         </el-dialog>
         <el-dialog v-model="requirementsOpen" title="客户需求与任务资料" width="min(760px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!requirementsSaving" :show-close="!requirementsSaving">
           <el-skeleton v-if="requirementsLoading" :rows="4" animated></el-skeleton>
@@ -581,10 +587,10 @@
 <script defer src="knowledge-note-editor.97e3f47133aa.js"></script>
 <script defer src="company-knowledge.1cc4ae9a0940.js"></script>
 <script defer src="account-management.ae5818114371.js"></script>
-<script defer src="personal-home.22fbfc96f058.js"></script>
+<script defer src="personal-home.0ddaa49f4837.js"></script>
 <script defer src="report-versions.js"></script>
-<script defer src="project-workspace.5862f06db460.js"></script>
-<script defer src="script.1b52ccaab73f.js"></script>
+<script defer src="project-workspace.bed849299744.js"></script>
+<script defer src="script.49ffcae252de.js"></script>
 </body>
 </html>
 

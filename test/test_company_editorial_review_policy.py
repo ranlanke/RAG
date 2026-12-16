@@ -12,7 +12,7 @@ from report_agents.company_editorial import (
 )
 from report_agents.company_corpus_writer import render_compact_chapters
 from report_agents.company_delivery_contract import fill_evidence_gaps
-from test_company_editorial import OUTLINE, audit, invoke_for, proposal, record
+from test_company_editorial import OUTLINE, audit, invoke_for, legacy_batch_review, proposal, record
 
 
 @pytest.mark.parametrize('date', ['2025年9月26日', '2025-09-26', 'September 26, 2025'])

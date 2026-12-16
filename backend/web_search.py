@@ -6,6 +6,7 @@ import base64
 import hashlib
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlparse
@@ -126,9 +127,13 @@ class WebSearchProvider:
         exclude_domains: list[str] | None = None,
         category: str | None = None,
         preferred_providers: list[str] | None = None,
-        *, candidate_limit: int | None = None,
+        *, candidate_limit: int | None = None, engine_runner=None,
     ) -> list[dict[str, Any]]:
         provider = os.getenv("WEB_SEARCH_PROVIDER", "").strip().lower()
+        if engine_runner is not None and provider in dict(self.engines):
+            engine=dict(self.engines)[provider]
+            return engine_runner(provider,self._engine_request(provider,engine,query,limit,
+                include_domains,exclude_domains,category,guarded=True))
         if provider == "tavily":
             return self._search_tavily(query, limit, include_domains, exclude_domains)
         if provider == "serper":
@@ -141,8 +146,9 @@ class WebSearchProvider:
             return self._search_brave(self._query_with_sites(query, include_domains), limit)
         if provider == "bocha":
             return self._search_bocha(query, limit, include_domains, exclude_domains)
+        kwargs={'engine_runner':engine_runner} if engine_runner is not None else {}
         return self.multi_engine_search(query, limit, include_domains, exclude_domains, category, preferred_providers,
-                                        candidate_limit=candidate_limit)
+                                        candidate_limit=candidate_limit,**kwargs)
 
     def search_single(self, provider: str, query: str, limit: int = 6,
                       include_domains=None, category=None) -> list[dict[str, Any]]:
@@ -165,6 +171,17 @@ class WebSearchProvider:
             raise ValueError("unknown_search_provider")
         return engine(self._query_with_sites(query, include_domains), limit)
 
+    def _engine_request(self,name,engine,query,limit,include_domains,exclude_domains,category,*,guarded):
+        if name in {'tavily','bocha'} and guarded:
+            return partial(engine,query,limit,include_domains,exclude_domains,stop_on_failure=True)
+        if name=='exa':
+            return partial(engine,query,limit,include_domains,exclude_domains,category)
+        if name in {'tavily','bocha'}:
+            return partial(engine,query,limit,include_domains,exclude_domains)
+        if name=='serper' and guarded:
+            return partial(engine,self._query_with_sites(query,include_domains),limit,stop_on_failure=True)
+        return partial(engine,self._query_with_sites(query,include_domains),limit)
+
     def multi_engine_search(
         self,
         query: str,
@@ -173,7 +190,7 @@ class WebSearchProvider:
         exclude_domains: list[str] | None = None,
         category: str | None = None,
         preferred_providers: list[str] | None = None,
-        *, candidate_limit: int | None = None,
+        *, candidate_limit: int | None = None, engine_runner=None,
     ) -> list[dict[str, Any]]:
         # limit is the per-engine request size. Interactive callers keep a
         # bounded result list; research ingestion explicitly requests the full
@@ -182,59 +199,58 @@ class WebSearchProvider:
         failures: dict[str, str] = {}
         engine_states: dict[str, dict[str, Any]] = {}
         engine_audits: dict[str, dict[str, Any]] = {}
-        futures: dict[Any, str] = {}
-
-        with ThreadPoolExecutor(max_workers=max(1, len(self.engines))) as executor:
-            allowed = set(preferred_providers or [])
-            for name, engine_func in self.engines:
-                if allowed and name not in allowed:
-                    engine_states[name] = {'status': 'not_selected'}
+        requests_by_engine={}
+        allowed=set(preferred_providers or [])
+        for name,engine in self.engines:
+            if allowed and name not in allowed:
+                engine_states[name]={'status':'not_selected'}
+                continue
+            with self._engine_state_lock:
+                if name in self._disabled_engines:
+                    engine_states[name]={'status':'not_queried','reason':self._disabled_engine_reasons.get(name,'previous_authorization_failure')}
                     continue
-                with self._engine_state_lock:
-                    if name in self._disabled_engines:
-                        engine_states[name] = {'status':'not_queried','reason':self._disabled_engine_reasons.get(name,'previous_authorization_failure')}
-                        continue
-                if self.is_configured(name):
-                    if name == "tavily":
-                        future = executor.submit(copy_context().run, engine_func, query, limit, include_domains, exclude_domains)
-                    elif name == "exa":
-                        future = executor.submit(copy_context().run, engine_func, query, limit, include_domains, exclude_domains, category)
-                    elif name == "bocha":
-                        future = executor.submit(copy_context().run, engine_func, query, limit, include_domains, exclude_domains)
-                    else:
-                        future = executor.submit(copy_context().run, engine_func, self._query_with_sites(query, include_domains), limit)
-                    futures[future] = name
-                else:
-                    engine_states[name] = {'status':'not_configured'}
+            if not self.is_configured(name):
+                engine_states[name]={'status':'not_configured'}
+                continue
+            requests_by_engine[name]=self._engine_request(
+                name,engine,query,limit,include_domains,exclude_domains,category,guarded=engine_runner is not None)
 
-            for future in as_completed(futures):
-                name = futures[future]
-                try:
-                    returned = future.result()
-                    engine_audits[name] = dict(getattr(returned, 'audit', {}) or {})
-                    batches[name] = list(returned or [])[:max(0, limit)]
-                    engine_states[name] = {'status':'returned','result_count':len(batches[name])}
-                except Exception as exc:
-                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-                    failures[name] = f"HTTP {status_code}" if status_code else type(exc).__name__
-                    reason = self._search_failure_reason(exc)
-                    engine_states[name] = {'status':'failed','reason':reason,'http_status':status_code}
-                    if getattr(exc, 'audit', None):
-                        engine_audits[name] = dict(exc.audit)
-                    if reason in {'unauthorized','access_denied','quota_exceeded'} and not isinstance(exc, TavilyKeysUnavailable):
-                        # An invalid/expired credential will fail identically for every
-                        # query. Quarantine that provider for this process and continue
-                        # with the remaining configured engines instead of flooding the
-                        # backend with repeated errors.
-                        with self._engine_state_lock:
-                            self._disabled_engines.add(name)
-                            self._disabled_engine_reasons[name] = reason
-                    suffix = f" HTTP {status_code}" if status_code else f" {type(exc).__name__}"
-                    print(f"Search engine {name} unavailable:{suffix}; continuing with fallback engines")
+        def receive(name,result):
+            from company_flow_state import CompanyFlowLimit, RecordedWebRejection
+            try:
+                returned=result()
+            except CompanyFlowLimit:
+                raise
+            except Exception as exc:
+                status=getattr(getattr(exc,'response',None),'status_code',None)
+                reason=self._search_failure_reason(exc)
+                if isinstance(exc,RecordedWebRejection):
+                    reason,status=exc.reason,exc.status
+                failures[name]=f'HTTP {status}' if status else type(exc).__name__
+                engine_states[name]={'status':'failed','reason':reason,'http_status':status}
+                if getattr(exc,'audit',None):
+                    engine_audits[name]=dict(exc.audit)
+                if reason in {'unauthorized','access_denied','quota_exceeded'} and not isinstance(exc,TavilyKeysUnavailable):
+                    with self._engine_state_lock:
+                        self._disabled_engines.add(name)
+                        self._disabled_engine_reasons[name]=reason
+                return
+            engine_audits[name]=dict(getattr(returned,'audit',{}) or {})
+            batches[name]=list(returned or [])[:max(0,limit)]
+            engine_states[name]={'status':'returned','result_count':len(batches[name])}
+
+        if engine_runner is not None:
+            for name,request in requests_by_engine.items():
+                receive(name,partial(engine_runner,name,request))
+        else:
+            with ThreadPoolExecutor(max_workers=max(1,len(requests_by_engine))) as executor:
+                futures={executor.submit(copy_context().run, request):name for name,request in requests_by_engine.items()}
+                for future in as_completed(futures):
+                    receive(futures[future],future.result)
 
         budget = limit if candidate_limit is None else candidate_limit
         results = fuse_search_results(batches, result_limit=max(0, min(budget, max(0, limit) * len(batches))))
-        results.audit.update(requested_engines=sorted(futures.values()), unavailable_engines=failures,
+        results.audit.update(requested_engines=sorted(requests_by_engine), unavailable_engines=failures,
                              engine_states=engine_states, engine_request_audits=engine_audits)
         return results
 
@@ -251,7 +267,7 @@ class WebSearchProvider:
         status = getattr(getattr(exc, 'response', None), 'status_code', None)
         try:body = str(exc.response.json()).lower()
         except (AttributeError, ValueError):body = ''
-        if status in {402,432,433} or any(s in body for s in ('insufficient_quota','quota_exceeded','credit_balance_insufficient','insufficient balance','not enough credits','not enough money','package quota','余额不足','配额不足','quota exceeded')):
+        if status in {402,432,433} or any(s in body for s in ('arrearage','insufficient_quota','quota_exceeded','credit_balance_insufficient','insufficient balance','not enough credits','not enough money','package quota','余额不足','配额不足','quota exceeded')):
             return 'quota_exceeded'
         if status == 401 or any(s in body for s in ('unauthorized','invalid_api_key','invalid api key','invalid_token')):return 'unauthorized'
         if status == 429:return 'rate_limited'
@@ -267,7 +283,7 @@ class WebSearchProvider:
         limit: int,
         include_domains: list[str] | None = None,
         exclude_domains: list[str] | None = None,
-        *, lightweight: bool = False,
+        *, lightweight: bool = False, stop_on_failure: bool = False,
     ) -> list[dict[str, Any]]:
         if not tavily_api_keys():
             return []
@@ -287,6 +303,7 @@ class WebSearchProvider:
             },
             timeout=30,
             post=lambda *a, **kw: budgeted_request('tavily', requests.post, *a, **kw),
+            **({'stop_on_failure':True} if stop_on_failure else {}),
         )
         rows = payload.get("results", [])
         images = payload.get("images", []) or []
@@ -309,7 +326,7 @@ class WebSearchProvider:
             for item in rows
         ], audit=key_audit)
 
-    def _search_serper(self, query: str, limit: int) -> list[dict[str, Any]]:
+    def _search_serper(self, query: str, limit: int, *, stop_on_failure: bool = False) -> list[dict[str, Any]]:
         api_key = os.getenv("SERPER_API_KEY", "")
         if not api_key:
             return []
@@ -317,15 +334,29 @@ class WebSearchProvider:
         if not requested:
             return SearchResults([],audit={'requested_limit':0,'effective_limit':0})
         credential = hashlib.sha256(api_key.encode()).hexdigest()
+        requested_query=query
+        site_match=re.search(r'\s+\((site:[^()]+)\)\s*$',query)
+        broad_query=query[:site_match.start()] if site_match else query
+        site_unavailable=credential in self._serper_site_filter_unavailable
+        effective_query=broad_query if site_match and site_unavailable else query
         def send(count):
-            return budgeted_request('serper', requests.post, "https://google.serper.dev/search",
+            nonlocal effective_query
+            def post():return budgeted_request('serper', requests.post, "https://google.serper.dev/search",
                 headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                json={"q":query, "num":count}, timeout=30)
+                json={"q":effective_query, "num":count}, timeout=30)
+            result=post()
+            try:message=str(result.json().get('message','')).lower()
+            except (ValueError,AttributeError):message=''
+            if not stop_on_failure and site_match and effective_query!=broad_query and result.status_code==400 and 'query pattern not allowed for free accounts' in message:
+                effective_query=broad_query
+                result=post()
+                if 200<=result.status_code<300:self._serper_site_filter_unavailable.add(credential)
+            return result
         resp = None
         effective = requested
         # One bounded negotiation, only for the observed free-account error.
         # A successful empty response still proves request acceptance, not recall.
-        if requested > 10 and credential not in self._serper_large_verified and credential not in self._serper_caps:
+        if not stop_on_failure and requested > 10 and credential not in self._serper_large_verified and credential not in self._serper_caps:
             with self._serper_capability_lock:
                 if credential not in self._serper_large_verified and credential not in self._serper_caps:
                     resp = send(requested)
@@ -371,6 +402,9 @@ class WebSearchProvider:
             }
             )
         return SearchResults(results, audit={'requested_limit':requested,'effective_limit':effective,
+            'requested_query':requested_query,'effective_query':effective_query,
+            'domain_filter_applied':not site_match or effective_query==requested_query,
+            'query_adjustment':'unsupported_account_site_filter_broadened' if effective_query!=requested_query else '',
             'negotiated_account_cap':self._serper_caps.get(credential),
             'limit_adjustment':'free_account_capability' if effective < requested else ''})
 
@@ -469,7 +503,7 @@ class WebSearchProvider:
         self, query: str, limit: int,
         include_domains: list[str] | None = None,
         exclude_domains: list[str] | None = None,
-        *, lightweight: bool = False,
+        *, lightweight: bool = False, stop_on_failure: bool = False,
     ) -> list[dict[str, Any]]:
         api_key = os.getenv("BOCHA_API_KEY", "").strip()
         if not api_key:
@@ -489,6 +523,8 @@ class WebSearchProvider:
         )
         response.raise_for_status()
         raw = response.json()
+        if stop_on_failure and (raw.get('error') or raw.get('code') not in (None,0,'0',200,'200')):
+            raise requests.HTTPError(response=response)
         payload = raw.get("data", raw)
         rows = (payload.get("webPages") or {}).get("value") or []
         fetch_enabled = search_request_budget.get() is None and not lightweight and os.getenv("BOCHA_FETCH_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -531,12 +567,16 @@ class WebSearchProvider:
                 time.sleep(wait_seconds)
             self._exa_last_request_at = time.time()
 
-    def fetch_url(self, url: str, allow_browser: bool = True, *, document_profile: str = '') -> dict[str, Any]:
+    def fetch_url(self, url: str, allow_browser: bool = True, *, document_profile: str = '',
+                  document_domains: tuple[str, ...] = ()) -> dict[str, Any]:
         url = (url or "").strip()
         if not url or urlparse(url).scheme not in {"http", "https"}:
             return {"status": "skipped", "content": "", "error": "invalid_url"}
         timeout = self._env_int("WEB_FETCH_TIMEOUT_SECONDS", 12, 3, 60)
         max_chars = self._env_int("WEB_FETCH_MAX_CHARS", 30000, 1000, 200000)
+        if document_domains:
+            return self._fetch_url_once(url, timeout, max_chars, self._desktop_user_agent,
+                'document_followup', document_profile=document_profile, document_domains=document_domains)
         min_chars = self._env_int("WEB_FETCH_MIN_CHARS", 600, 80, 5000)
         attempts = [
             ("desktop", self._desktop_user_agent),
@@ -581,27 +621,55 @@ class WebSearchProvider:
             best["error"] = "; ".join(errors[:3])
         return best
 
-    def _fetch_url_once(self, url: str, timeout: int, max_chars: int, user_agent: str, attempt_name: str, *, document_profile: str = '') -> dict[str, Any]:
+    def _fetch_url_once(self, url: str, timeout: int, max_chars: int, user_agent: str, attempt_name: str, *,
+                        document_profile: str = '', document_domains: tuple[str, ...] = ()) -> dict[str, Any]:
         try:
-            resp = budgeted_request('page_fetch', requests.get,
-                url,
-                headers={
+            headers = {
                     "User-Agent": os.getenv("WEB_FETCH_USER_AGENT", user_agent),
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,application/pdf,*/*;q=0.5",
                     "Accept-Language": os.getenv("WEB_FETCH_ACCEPT_LANGUAGE", "zh-CN,zh;q=0.9,en;q=0.8"),
                     "Cache-Control": "no-cache",
                     "Pragma": "no-cache",
-                    "Referer": self._referer_for_url(url),
-                    **self._cookie_header_for_url(url),
-                },
-                timeout=(5, timeout),
-                allow_redirects=True,
-            )
+            }
+            if document_domains:
+                from company_original_followup import DISCLOSURE_DOMAINS, DISCLOSURE_MIRRORS, document_url
+                from urllib.parse import urljoin
+                import ipaddress
+                import socket
+
+                address, history = url, []
+                for _ in range(4):
+                    if not document_url(address, document_domains):
+                        return {'status': 'skipped', 'content': '', 'error': 'unapproved_document_domain'}
+                    endpoint = urlparse(address)
+                    answers = socket.getaddrinfo(endpoint.hostname, endpoint.port or 443, type=socket.SOCK_STREAM)
+                    known_publisher = document_url(address, (*DISCLOSURE_DOMAINS, *DISCLOSURE_MIRRORS))
+                    addresses = {ipaddress.ip_address(a[4][0]) for a in answers}
+                    # Some local proxies map public DNS names into the benchmark range.
+                    proxy_range = ipaddress.ip_network('198.18.0.0/15')
+                    if not addresses or any(not (ip.is_global or known_publisher and ip in proxy_range)
+                                            for ip in addresses):
+                        return {'status': 'skipped', 'content': '', 'error': 'non_public_document_host'}
+                    resp = requests.get(address, headers=headers, timeout=(5, timeout), allow_redirects=False)
+                    if not resp.is_redirect:
+                        resp.history = history
+                        break
+                    history.append(resp)
+                    address = urljoin(address, resp.headers['Location'])
+                else:
+                    return {'status': 'skipped', 'content': '', 'error': 'document_redirect_limit'}
+            else:
+                headers.update({"Referer": self._referer_for_url(url), **self._cookie_header_for_url(url)})
+                resp = budgeted_request('page_fetch', requests.get, url, headers=headers, timeout=(5, timeout), allow_redirects=True)
             resp.raise_for_status()
             content_type = resp.headers.get("Content-Type", "").lower()
+            capture={'requested_url':url,'final_url':resp.url or url,
+                'redirect_chain':[{'url':h.url,'status_code':h.status_code,'location':h.headers.get('Location','')}
+                                  for h in (getattr(resp,'history',[]) if isinstance(getattr(resp,'history',[]),(list,tuple)) else [])],
+                'pdf_signature_verified':resp.content.startswith(b'%PDF-')}
             url_path = urlparse(resp.url or url).path.lower()
             has_pdf_signature = resp.content.startswith(b"%PDF-")
-            claims_pdf = "application/pdf" in content_type or url_path.endswith(".pdf")
+            claims_pdf = "application/pdf" in content_type or url_path.endswith(".pdf") or urlparse(url).path.lower().endswith('.pdf')
             # Some search results ending in .pdf return an HTML/JavaScript challenge
             # page (often beginning with <script>). Passing that body to pypdf emits a
             # large stream of "invalid pdf header / EOF marker" warnings and can then
@@ -610,6 +678,7 @@ class WebSearchProvider:
             if claims_pdf and not has_pdf_signature:
                 prefix = resp.content[:512].lstrip().lower()
                 return {
+                    **capture,
                     "status": "invalid_pdf_response",
                     "content": "",
                     "error": "pdf_url_returned_html" if prefix.startswith((b"<", b"<!doctype")) else "missing_pdf_signature",
@@ -621,13 +690,14 @@ class WebSearchProvider:
                 if document_profile == 'person':
                     from person_pdf import extract_person_pdf
                     document = extract_person_pdf(resp.content)
-                    return {**document, 'status': 'done' if document['content'] else 'empty_pdf',
+                    return {**document, **capture, 'status': 'done' if document['content'] else 'empty_pdf',
                             'error': '', 'content_type': content_type or 'application/pdf',
                             'fetch_attempt': attempt_name, 'images': []}
                 if document_profile == 'company':
                     from company_pdf import extract_company_pdf
                     document = extract_company_pdf(resp.content)
-                    return {**document, 'status': 'done' if document['content'] else 'empty_pdf',
+                    return {**document, **capture, 'original_pdf_bytes': resp.content,
+                            'status': 'done' if document['content'] else 'empty_pdf',
                             'error': '', 'content_type': content_type or 'application/pdf',
                             'fetch_attempt': attempt_name, 'images': []}
                 text, pages = self._extract_pdf_text(resp.content)
@@ -659,11 +729,13 @@ class WebSearchProvider:
                     "fetch_attempt": attempt_name,
                 }
             return {
+                **capture,
                 "status": "done" if text else "empty",
                 "content": text[:max_chars],
                 "error": "",
                 "content_type": content_type,
                 "fetch_attempt": attempt_name,
+                **(self._html_reading_views(body) if document_profile=='company' and 'html' in content_type else {}),
             }
         except Exception as exc:
             return {"status": "failed", "content": "", "error": str(exc), "fetch_attempt": attempt_name}

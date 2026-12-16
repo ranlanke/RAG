@@ -1,5 +1,6 @@
 """Version query uses loaded values and never starts business operations."""
 from datetime import datetime
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -57,6 +58,19 @@ def test_new_application_has_a_new_instance_identity():
     assert instance() != instance()
 
 
+def test_packaged_version_reports_the_full_loaded_commit(monkeypatch, tmp_path):
+    import assistant_product_context
+
+    manifest = tmp_path/'release-manifest.json'
+    manifest.write_text(json.dumps({'commit':'2'*40}), encoding='utf-8')
+    monkeypatch.setattr(assistant_product_context, 'RELEASE_MANIFEST', manifest)
+    app = FastAPI()
+    app.include_router(create_version_router(VERSIONS))
+    manifest.write_text(json.dumps({'commit':'3'*40}), encoding='utf-8')
+    assert TestClient(app).get('/version').json()['commit'] == '2'*40
+    assert assistant_product_context.loaded_release() == '3'*12
+
+
 @pytest.mark.parametrize('source_version', [None, 'source-review-loaded-v1'])
 def test_real_app_registers_version_before_static_without_business_calls(monkeypatch, source_version):
     calls = []
@@ -81,7 +95,8 @@ def test_real_app_registers_version_before_static_without_business_calls(monkeyp
     monkeypatch.setitem(sys.modules, 'company_knowledge', SimpleNamespace(
         router=knowledge_router, KnowledgeError=type('KnowledgeError', (Exception,), {})))
     from sqlalchemy import create_engine
-    monkeypatch.setitem(sys.modules, 'database', SimpleNamespace(init_db=no_business, engine=create_engine('sqlite://')))
+    monkeypatch.setitem(sys.modules, 'database', SimpleNamespace(
+        init_db=no_business, require_existing_schema=no_business, startup_database_mode=no_business, engine=create_engine('sqlite://')))
     if source_version:
         monkeypatch.setitem(sys.modules, 'source_catalog', SimpleNamespace(VERSION=source_version))
     else:

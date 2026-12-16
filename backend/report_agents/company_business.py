@@ -13,11 +13,41 @@ from .company_financial_statements import fiscal_segment_revenue_rows
 from .company_product_releases import product_release_rows
 
 TITLE='主营业务真实经营情况核验'
-HEADINGS=('分部门业务运营数据核验表','核心业务板块运营进展核验表','关键经营事实与核验判断','视觉与原页核对')
+HEADINGS=('分部门业务运营数据核验表','核心业务板块运营进展核验表','关键经营事实与风险研判')
 VERSION='company-business-v3-header-bound-operating-tables'
 NUMBER=r'[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 PERCENT=r'[-+]?\d+(?:\.\d+)?%'
 DIMENSIONS={'分行业','分产品','分地区','分销售模式'}
+
+
+_ENTITY_OPERATING_HEADERS=(
+    '主体/板块','会计期间','币种及单位','合并范围/持股关系','营业收入 (元)','营业成本 (元)',
+    '净利润 (元)','经营活动现金流净额 (元)','关键经营事实与口径说明',
+)
+_ENTITY_AMOUNT_HEADERS=['主体/板块','会计期间、币种及单位','营业收入','营业成本','净利润','经营活动现金流净额']
+_ENTITY_SCOPE_HEADERS=['主体/板块','会计期间','合并范围或持股关系','关键经营事实及口径']
+
+
+def _keep_reader_cells(headers,records):
+    return ['| '+' | '.join(row)+' |' for row in (headers,['---']*len(headers),*records)]
+
+
+def project_entity_operating_comparison(section):
+    """Keep precise currency amounts readable alongside their scope and business notes."""
+    header='| '+' | '.join(_ENTITY_OPERATING_HEADERS)+' |'
+    table=re.search(r'(?m)^'+re.escape(header)+r'\n\|[^\n]+\|\n(?P<rows>(?:\|[^\n]+\|\n?)+)',section)
+    if not table:
+        return section
+    rows=[tuple(cell.strip() for cell in re.split(r'(?<!\\)\|',line.strip('|')))
+          for line in table['rows'].splitlines()]
+    if not rows or any(len(row)!=len(_ENTITY_OPERATING_HEADERS) for row in rows):
+        return section
+    amounts=[(subject,period+'<br>'+currency,revenue,cost,profit,cash)
+             for subject,period,currency,scope,revenue,cost,profit,cash,note in rows]
+    context=[(subject,period,scope,note) for subject,period,currency,scope,revenue,cost,profit,cash,note in rows]
+    financial=_keep_reader_cells(_ENTITY_AMOUNT_HEADERS,amounts)
+    details=_keep_reader_cells(_ENTITY_SCOPE_HEADERS,context)
+    return section[:table.start()]+'\n'.join(financial+['']+details)+'\n'+section[table.end():]
 
 
 def _clean(text,target=''):
@@ -25,6 +55,268 @@ def _clean(text,target=''):
     if target:
         text=re.sub(re.escape(target)+r'\s*20\d{2}\s*年(?:半年度|年度)报告(?:全文|摘要)?\s*\d{0,3}',' ',text)
     return text
+
+
+
+_GOODWILL_EDUCATION_RECAP = (
+    '关于资产组构成变化对经营核验的影响，根据{year}年半年度报告披露，'
+    '数智教育业务资产组由原北京红亚华宇科技有限公司与新道科技股份有限公司融合构成。公司在报告期内实现了销售体系统一、'
+    '研发资源共用、交付服务一体化及后台职能全面统筹，导致原红亚华宇与新道科技业务无法单独识别现金流入，'
+    '故认定为单一资产组进行商誉减值测试。这一调整反映了公司内部管理架构及业务运营模式的实质性整合，'
+    '验证了该板块业务运营的协同性与稳定性。'
+)
+
+_GOODWILL_GROUP_RECAP = (
+    '据{target}{year}年半年度报告披露，公司在商誉减值测试中调整了资产组认定口径：自{year}年起，'
+    '将原独立核算的用友政合业务与用友政务业务整合为一个资产组，理由是基于AI技术发展下政务业务对历史票据数据融合、'
+    '预算编制及合规审批的需求，双方在客户销售端统一台账与渠道，研发与技术端建立统一架构与底座，'
+    '交付服务及后台职能全面统筹，导致现金流入高度一体化且无法单独识别。同时，'
+    '公司将原红亚华宇业务与新道科技业务各环节实现深度一体化融合，认定为单一资产组，依据是销售体系高度统一、'
+    '研发资源共用、交付服务不可分割及后台职能全面统筹，二者已无法独立产生稳定、可区分的现金流入。'
+    '这一调整反映了公司内部对政务及教育板块业务运营稳定性及协同效应的重新评估。'
+)
+
+
+def project_goodwill_group_scope(section, target, sources, cutoff=''):
+    """Keep goodwill unit changes separate from trading and cash-flow conclusions."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    citation = r'\[(?P<sid>E-[A-F0-9]{12})\]$'
+    education_pattern = re.escape(_GOODWILL_EDUCATION_RECAP.format(year='YYYY'))
+    education = re.search(r'(?m)^' + education_pattern.replace('YYYY', r'(?P<year>20\d{2})') + citation, section)
+    if not education:
+        return section
+    year = education['year']
+    groups_pattern = re.escape(_GOODWILL_GROUP_RECAP.format(target=target, year=year))
+    groups = re.search(r'(?m)^' + groups_pattern + citation, section)
+    if not groups or education['sid'] != groups['sid']:
+        return section
+    title = match_compact(f'{target}{year}年半年度报告')
+    disclosures = set()
+    for sid, pages in _exchange_pages(sources, cutoff):
+        if title not in match_compact(pages[1]):
+            continue
+        for page, raw in pages.items():
+            current = match_compact(raw)
+            if ('原红亚华宇业务及新道科技业务已无法单独识别' not in current
+                    or '本集团以融合后的业务作为单一资产组' not in current
+                    or '销售体系高度统一' not in current or '研发体系资源共用' not in current
+                    or '交付服务体系不可分割' not in current or '后台职能管理全面统筹' not in current):
+                continue
+            following = match_compact(pages.get(page+1, ''))
+            government_facts = (
+                f'从{year}年开始整合用友政合业务与用友政务业务，形成一个资产组',
+                '历史政务票据数据', '预算编制、合规审批', '统一客户台账、报价体系、销售渠道',
+                '统一技术架构', '不具备独立产生可辨认现金流入的能力',
+            )
+            if all(fact in following for fact in government_facts):
+                disclosures.add((sid, page))
+    cited_disclosures = {entry for entry in disclosures if entry[0] == education['sid']}
+    candidates = cited_disclosures or disclosures
+    if len(candidates) != 1:
+        return section
+    sid, page = candidates.pop()
+    reference = f'（{year}年中报 PDF 第 {page}–{page+1} 页）。[{sid}]'
+    detail = (
+        f'{year}年中报披露，公司将红亚华宇与新道科技的数智教育业务合为一个商誉测试资产组，依据是统一销售、共用研发资源、'
+        f'统一交付和后台职能。政务业务因历史票据数据整合、预算编制及合规审批等需求，自{year}年起由两个资产组合为一个。'
+        f'用友政合与用友政务统一客户台账和销售渠道，整合技术底座、交付和后台职能。'
+        f'公司披露，两组各自的原有业务已难以单独辨认现金流入{reference}'
+        '评估后续减值风险应分别比较两个合并后资产组的现金流预测和实际回款，单靠划分变化无法判断经营稳定性。'
+    )
+    # The table already states the education unit; keep the source-bound interpretation in the risk discussion.
+    education_end = education.end() + len(section[education.end():]) - len(section[education.end():].lstrip('\n'))
+    revisions = [(education.start(), education_end, ''), (groups.start(), groups.end(), detail)]
+    for begin, end, replacement in sorted(revisions, reverse=True):
+        section = section[:begin] + replacement + section[end:]
+    return section
+
+
+def verified_goodwill_group_relocation(section, finding, chapter_findings, target, sources, indexed_ids, cutoff=''):
+    """Check the two replaced observations against their combined, source-bound discussion."""
+    from .company_source_review import evidence_id
+
+    education = '关于资产组构成变化对经营核验的影响，'
+    government = f'据{target}'
+    endings = {
+        education: '验证了该板块业务运营的协同性与稳定性。',
+        government: '这一调整反映了公司内部对政务及教育板块业务运营稳定性及协同效应的重新评估。',
+    }
+    old = str(finding.get('text') or '').strip()
+    if not any(old.startswith(start) and old.endswith(end) for start, end in endings.items()):
+        return False
+
+    matched = []
+    for start, end in endings.items():
+        candidates = {
+            (text, sid)
+            for row in chapter_findings
+            if row.get('chapter') == 6 and (text := str(row.get('text') or '').strip()).startswith(start) and text.endswith(end)
+            for sid in (row.get('evidence_ids') or ())
+            if sid in indexed_ids
+        }
+        if len(candidates) != 1:
+            return False
+        matched.append(candidates.pop())
+    if old not in {text for text, _ in matched}:
+        return False
+
+    legacy = '\n\n'.join(f'{text}[{sid}]' for text, sid in matched)
+    originals = [source for source in sources if evidence_id(source) in indexed_ids]
+    projected = project_goodwill_group_scope(legacy, target, originals, cutoff)
+    return projected != legacy and projected in section
+
+
+def project_disclosed_subsidiary_amounts(section,target,sources,cutoff=''):
+    """Retain the operating metrics the annual report discloses for the subsidiaries themselves."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    header='| '+' | '.join(_ENTITY_AMOUNT_HEADERS)+' |'
+    table=re.search(r'(?m)^'+re.escape(header)+r'\n\|[^\n]+\|\n(?P<rows>(?:\|[^\n]+\|\n?)+)',section)
+    if not table:
+        return section
+    rows=table['rows'].splitlines()
+    year=re.search(r'(20\d{2})年度',rows[0])
+    if not year or len(rows)!=2 or f'**{target}**' not in rows[0]:
+        return section
+    observed=[cell.strip() for cell in rows[1].strip('|').split('|')]
+    if len(observed)!=6:
+        return section
+    note=re.search(r'(?m)^本次提供的证据片段中，仅包含公司整体合并层面的收入、成本及经营性现金流数据，以及一家'
+                   r'主要控股子公司[^\n]+$',section[table.end():])
+    if not note:
+        return section
+    year=year[1]
+    amount=r'-?\s*\d{1,3}(?:,\d{3})+'
+    data_row=re.compile(r'(?P<name>[\u4e00-\u9fff]+(?:\s+[\u4e00-\u9fff]+)?)\s+'
+                        +r'\s+'.join([rf'({amount})']*8)+r'(?![\d,])')
+    verified=[]
+    for sid,pages in _exchange_pages(sources,cutoff):
+        if match_compact(target+year+'年年度报告') not in match_compact(pages[1]):
+            continue
+        for number,raw in pages.items():
+            prior=match_compact(pages.get(number-1,''))
+            text=' '.join(raw.split())
+            if ('重要非全资子公司的主要财务信息' not in prior or '单位：元币种：人民币' not in prior
+                    or '本期发生额 上期发生额' not in text):
+                continue
+            entries={}
+            for row in data_row.finditer(text.split('本期发生额 上期发生额',1)[1].split('其他说明',1)[0]):
+                name=''.join(row['name'].split())
+                revenue,profit,_,cash=(''.join(value.split()) for value in row.groups()[1:5])
+                entries[name]=(revenue,profit,cash)
+            matched=[values for name,values in entries.items() if name in observed[0]]
+            if len(entries)>2 and len(matched)==1 and matched[0][:2]==(observed[2],observed[4]):
+                verified.append((sid,number,entries))
+    if len(verified)!=1:
+        return section
+    sid,source_page,entries=verified[0]
+    extra=[(name,f'{year}年度<br>人民币元',revenue,'-',profit,cash) for name,(revenue,profit,cash) in entries.items()]
+    financial='\n'.join(_keep_reader_cells(_ENTITY_AMOUNT_HEADERS,[]) + [rows[0]]
+                        + ['| '+' | '.join(row)+' |' for row in extra])
+    caption=(f'子公司收入、净利润和经营活动现金流取自{year}年年报附注（PDF 第 {source_page-1}、{source_page} 页）。[{sid}]'
+             '上市公司的合并金额列于首行。')
+    remaining=section[table.end():].replace(note[0],
+        '上述年报附注列出各法人主体的财务数据。业务部门的利润、经营现金流及集团内部交易抵销明细仍需另按同一期间核对。',1)
+    return section[:table.start()]+financial+'\n\n'+caption+'\n'+remaining
+
+
+def _annual_subsidiary_profiles(pages):
+    formatted=r'\d{1,3}(?:,\d{3})+'
+    tail=re.compile(rf'(?m)^[ \t]*(?P<stake>\d{{1,3}}\.\d{{2}})[ \t]+(?P<revenue>{formatted})[ \t]+'
+                    rf'(?P<assets>[\d,]+(?:[ \t]*\r?\n[ \t]*\d{{1,2}})?)[ \t]+(?P<profit>-?{formatted})[ \t]*$')
+    for page,raw in pages.items():
+        if not all(term in ''.join(raw.split()) for term in ('主要控股参股公司分析','公司直接持股比例','净利润')):
+            continue
+        start=0
+        for row in tail.finditer(raw):
+            text=''.join(raw[start:row.start()].split())
+            start=row.end()
+            text=re.split(r'净亏损[）)][（(]元[）)]',text)[-1]
+            identity=re.search(rf'(?P<name>[\u4e00-\u9fffA-Za-z（）()·]{{4,45}}?有限公司)(?P<capital>{formatted})',text)
+            assets=''.join(row['assets'].split())
+            if not identity or not re.fullmatch(formatted,assets):
+                continue
+            activity=re.match(r'([^。]{2,35}?(?:行业|培训服务))',text[identity.end():])
+            if activity:
+                yield row['revenue'],row['profit'],identity['name'],identity['capital'],row['stake'],assets,activity[1],page
+
+
+def project_subsidiary_profile_context(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Link legal names, holding scope and balance figures to the corresponding annual rows."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    header='| '+' | '.join(_ENTITY_SCOPE_HEADERS)+' |'
+    table=re.search(r'(?m)^'+re.escape(header)+r'\n\|[^\n]+\|\n(?:\|[^\n]+\|\n?)+',section)
+    financial=re.search(r'(?m)^\| 主体/板块 \| 会计期间、币种及单位 \| 营业收入 \| 营业成本 \| 净利润 \| 经营活动现金流净额 \|'
+                        r'\n\|[^\n]+\|\n(?P<rows>(?:\|[^\n]+\|\n?)+)',section)
+    if not table or not financial:
+        return section
+    rows=[tuple(cell.strip() for cell in line.strip('|').split('|')) for line in financial['rows'].splitlines()[1:]]
+    year=re.search(r'子公司收入、净利润和经营活动现金流取自(20\d{2})年年报附注',section)
+    if not year or not rows or any(len(row)!=6 for row in rows):
+        return section
+    year=year[1]
+    amounts={(row[2],row[4]):row[0] for row in rows}
+    additions=[]
+    for sid,pages in _exchange_pages(sources,cutoff):
+        if (indexed_ids is not None and sid not in indexed_ids) or match_compact(target+year+'年年度报告') not in match_compact(pages[1]):
+            continue
+        for revenue,profit,name,capital,stake,assets,activity,page in _annual_subsidiary_profiles(pages):
+            short=amounts.get((revenue,profit))
+            if not short or short in table[0] or name in table[0]:
+                continue
+            note=f'{activity}。期末总资产{assets}元，注册资本{capital}元（PDF 第 {page} 页）。[{sid}]'
+            additions.append((name,f'{year}年度',f'上市公司直接持股{stake}%',note))
+    if not additions or len({row[0] for row in additions})!=len(additions):
+        return section
+    return section[:table.end()].rstrip('\n')+'\n'+'\n'.join(_keep_reader_cells(_ENTITY_SCOPE_HEADERS,additions)[2:])+'\n'+section[table.end():]
+
+
+def verified_operating_entity_relayout(section,finding,target,sources,indexed_ids,cutoff=''):
+    """Recheck every original row against the two delivered tables and the issuer's source."""
+    from .company_growth_review import _exchange_pages
+    from .company_source_review import evidence_id
+    from .company_text import match_compact
+
+    prior=str(finding.get('text') or '').strip()
+    original,_,limits=prior.partition('\n\n')
+    rows=original.splitlines()
+    if not rows or rows[0]!='| '+' | '.join(_ENTITY_OPERATING_HEADERS)+' |':
+        return False
+    if len(rows)==4 and '一家主要控股子公司' in limits:
+        seed=prior
+    elif len(rows)==5 and '两家主要控股子公司' in limits:
+        seed='\n'.join(rows[:-1])+ '\n\n'+limits.replace('两家主要控股子公司','一家主要控股子公司',1)
+    else:
+        return False
+    citations=set(finding.get('evidence_ids') or []) & indexed_ids
+    proofs=[item for item in sources if evidence_id(item) in citations]
+    split=project_entity_operating_comparison(seed)
+    projected=project_disclosed_subsidiary_amounts(split,target,proofs,cutoff)
+    if projected==split:
+        return False
+    revised=project_subsidiary_profile_context(projected,target,proofs,cutoff,indexed_ids=indexed_ids)
+    if revised.strip() not in section:
+        return False
+    values=tuple(cell.strip() for cell in rows[-1].strip('|').split('|'))
+    if len(values)!=9 or any(values[i]!='-' for i in (5,7)):
+        return False
+    subject,period,unit,scope,revenue,_,profit,_,note=values
+    name=re.fullmatch(r'\*\*([^*]+)\*\*<br>\(控股子公司\)',subject)
+    stake=re.fullmatch(r'直接持股([\d.]+)%',scope)
+    detail=re.fullmatch(r'1\. 主营([^。]+)。<br>2\. 总资产([\d,]+)元。<br>3\. 注册资本([\d,]+)元。',note)
+    if not all((name,stake,detail)) or unit!='人民币<br>元':
+        return False
+    return any(name[1] in {company,re.sub(r'(?:股份有限公司|有限责任公司|有限公司)$','',company)}
+               and capital==detail[3] and direct==stake[1] and assets==detail[2]
+               and activity==detail[1] and sales==revenue and result==profit
+               and match_compact(target+period.replace('年度','年年度报告')) in match_compact(pages[1])
+               for _,pages in _exchange_pages(proofs,cutoff)
+               for sales,result,company,capital,direct,assets,activity,_ in _annual_subsidiary_profiles(pages))
 
 
 def _unit(text):
@@ -534,7 +826,7 @@ def render_business(package):
         lines+=_table(['发布页日期','标题原文','发布页原文（公司自述）','边界及来源'],[
             [r['release_date'],r['entity'],r['release_description'],'署名不等于独立真实性/性能核验；'+refs(r)] for r in releases])
         lines+=['','发布、开源或预览版上线分别按原文保留，不当作已实现收入、付费客户、订单、实际交付、独立性能测试或公司商业化能力评分。相关服务可能由目标及关联公司共同运营，单体收入、合同及收款主体仍需分别核对。']
-    lines+=['','### 生产与销售数量核对','']
+    lines+=['','**生产与销售数量核对**','']
     production=[r for r in records if r['kind'] in {'production','monthly'}]
     if production:
         lines+=_table(['范围','期间','当期产量','当期销量','累计及同比口径','性质／来源'],[
@@ -567,8 +859,7 @@ def render_business(package):
             except Exception:divergence=False
             if divergence and not r.get('conflict'):lines+=['- '+r['period']+'，'+r['entity']+'收入同比'+r['revenue_yoy']+'、营业成本同比'+r['cost_yoy']+'，毛利率'+r['margin']+'；成本变动率高于收入变动率，经营效益仍需结合毛利及其他费用核对。'+refs(r)]
     lines+=['- 经营登记、产品图片和技术发布不能证明订单、实际交付及收款；缺少某一明细也不能直接判定声量大销量弱、海外产能脱节或重炒作轻业务。',
-            '','### '+HEADINGS[3],'','表格引用保留物理页及原始单位。可读向量表格按单元格核对，未称为OCR；图片只在实际检查内容和图注后才可支持对应事实，宣传外观图不作为产能、性能或销量证明。',
-            '','### 后续经营核验材料','']+['- '+g for g in package['information_gaps']]
+            '','**经营数据的资料限制**','']+['- '+g for g in package['information_gaps']]
     return '\n'.join(lines)
 
 
@@ -579,3 +870,44 @@ def business_errors(text,package):
     if set(cited_evidence_ids(text))-allowed:errors.append('第六章存在未知证据编号')
     if not package['facts']:errors.append('第六章没有可核对的经营数据')
     return errors
+
+
+
+def project_operating_disclosures(section, target, sources, cutoff=""):
+    """Apply the issuer-backed business projections used in report composition."""
+    from .company_governance_resolution import project_prior_related_trade_direction
+    from .company_financial_review import (
+        cite_interim_development_policy, project_annual_quarter_summary, project_cloud_margin_attribution,
+        project_annual_financing_cash_attribution, project_annual_operating_cash_pressure,
+        project_annual_operating_metric_basis, project_bond_operating_margin, project_annual_deducted_profit,
+        project_contract_breakdown_table, project_industry_cost_prior_comparison,
+        project_construction_cost_scope, project_interim_rd_spending, project_main_business_comparatives,
+        project_interim_cash_basis, project_liquidity_stock_scope, project_operating_cost_scope,
+        project_segment_disclosure_scope,
+        project_unstated_occupation_balance,
+    )
+
+    section=project_prior_related_trade_direction(section,target,sources,cutoff)
+    section=project_contract_breakdown_table(section,target,sources,cutoff)
+    section=project_cloud_margin_attribution(section,target,sources,cutoff)
+    section=project_annual_financing_cash_attribution(section,target,sources,cutoff)
+    section=project_annual_operating_cash_pressure(section,target,sources,cutoff)
+    section=project_industry_cost_prior_comparison(section,target,sources,cutoff)
+    section=project_main_business_comparatives(section,target,sources,cutoff)
+    section=project_annual_operating_metric_basis(section,target,sources,cutoff)
+    section=project_bond_operating_margin(section,target,sources,cutoff)
+    section=project_annual_deducted_profit(section,target,sources,cutoff)
+    section=project_entity_operating_comparison(section)
+    section=project_disclosed_subsidiary_amounts(section,target,sources,cutoff)
+    section=project_subsidiary_profile_context(section,target,sources,cutoff)
+    section=project_goodwill_group_scope(section,target,sources,cutoff)
+    section=cite_interim_development_policy(section,target,sources,cutoff)
+    section=project_interim_rd_spending(section,target,sources,cutoff)
+    section=project_segment_disclosure_scope(section,target,sources,cutoff)
+    section=project_construction_cost_scope(section,target,sources,cutoff)
+    section=project_liquidity_stock_scope(section,target,sources,cutoff)
+    section=project_operating_cost_scope(section,target,sources,cutoff)
+    section=project_interim_cash_basis(section,target,sources,cutoff)
+    section=project_unstated_occupation_balance(section,target,sources,cutoff)
+    section=project_annual_quarter_summary(section,target,sources,cutoff)
+    return section

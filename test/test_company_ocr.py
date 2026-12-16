@@ -29,6 +29,30 @@ def test_bad_character_maps_and_low_text_are_different_triggers():
     assert native_text_issue('公司□' * 20) == ''
 
 
+def test_broken_character_map_recovers_from_alternate_native_decoder(monkeypatch):
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    import company_pdf
+
+    text = 'Revenue and cost figures for the audited reporting period.'
+    pdf = BytesIO()
+    writer = canvas.Canvas(pdf)
+    writer.drawString(30, 700, text)
+    writer.save()
+    reader = company_pdf.PdfReader
+    def damaged(*args, **kwargs):
+        document = reader(*args, **kwargs)
+        document.pages[0].extract_text = lambda *args, **kwargs: '(cid:42)' * 12
+        return document
+    monkeypatch.setattr(company_pdf, 'PdfReader', damaged)
+    monkeypatch.setattr(company_ocr, '_recognize', lambda _: pytest.fail('recovered native text must bypass OCR'))
+    result = company_pdf.extract_company_pdf(pdf.getvalue())
+    assert result['document_pages'][0]['text'] == text
+    assert result['document_pages'][0]['text_origin'] == 'embedded_pdf_text_pdfium'
+    assert result['document_extraction']['native_decoder_recovered_pages'] == [1]
+    assert result['document_extraction']['complete']
+
+
 def setup_pdf(monkeypatch, lines):
     import pypdfium2
     monkeypatch.setattr(pypdfium2, 'PdfDocument', lambda _: SimpleNamespace(close=lambda: None))
@@ -153,6 +177,25 @@ def test_failed_refetch_keeps_original_and_pending_pages(monkeypatch):
     assert w.enrich_ocr_sources(SimpleNamespace(commit=lambda: None), SimpleNamespace(target_type='company', sources=[source])) == 0
     assert source.content == 'original' and source.source_metadata['document_extraction']['needs_ocr_pages'] == [30]
     assert source.source_metadata['ocr_retry']['status'] == 'http_403'
+
+
+@pytest.mark.parametrize('improved', [True, False])
+def test_resume_refreshes_only_preexisting_broken_text_once(monkeypatch, improved):
+    w = ResearchWorkflow.__new__(ResearchWorkflow)
+    source = SimpleNamespace(url='https://issuer.test/a.pdf', content='old', source_metadata={
+        'document_extraction': {'needs_ocr_pages': [2], 'ocr': {'version': company_ocr.VERSION, 'status': 'partial'}},
+        'document_pages': [{'page':2, 'native_text_issue':'broken_character_map'}]})
+    healthy = SimpleNamespace(url='https://issuer.test/b.pdf', content='healthy', source_metadata={})
+    calls = []
+    result = {'content':'new', 'document_pages':[{'page':2,'text':'new'}], 'document_extraction':{
+        'native_decoder_recovered_pages':[2] if improved else []}}
+    monkeypatch.setattr(w, '_fetch_web_url_with_timeout', lambda url, *a, **kw: calls.append(url) or result)
+    db = SimpleNamespace(commit=lambda: None)
+    project = SimpleNamespace(target_type='company', sources=[source, healthy])
+    assert w.enrich_ocr_sources(db, project, decoder_only=True) == int(improved)
+    assert w.enrich_ocr_sources(db, project, decoder_only=True) == 0
+    assert calls == [source.url]
+    assert source.content == ('new' if improved else 'old')
 
 
 def legacy_audit_source():

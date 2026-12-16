@@ -110,13 +110,29 @@ def accounting_grid_rows(pages, target, base, period, cutoff, metrics, raw_sourc
             if not label_match:
                 continue
             before_data = view.text[:label_match.start()]
-            units = list(re.finditer(r'单位\s*[:：]\s*(人民币|美元|港元|欧元|日元|英镑)?\s*(百万元|万元|千元|元)(?![／/])', before_data))
+            unit_pattern=r'单位\s*[:：]\s*(人民币|美元|港元|欧元|日元|英镑)?\s*(百万元|万元|千元|元)(?![／/])'
+            units = list(re.finditer(unit_pattern, before_data))
+            unit_view=view; unit_end=label_match.start(); unit_page=page['page']
             if not units:
-                continue
+                # A continued table can carry its unit on the previous page.
+                # Require an adjacent named table and the native header near the top here.
+                if not page_index or not 0<=raw.find(header_quote)<=280:
+                    continue
+                preceding=ordered[page_index-1]
+                if preceding['page']+1!=page['page']:
+                    continue
+                preceding_view=OriginalTextView(preceding['text'])
+                tail=re.search(r'主要会计数据\s*'+unit_pattern+
+                    r'\s*(?:币种\s*[:：]\s*(?:人民币|美元|港元|欧元|日元|英镑))?\s*$',preceding_view.text)
+                if not tail:
+                    continue
+                unit_view=preceding_view; unit_end=tail.end(); unit_page=preceding['page']
+                before_data=unit_view.text[:unit_end]
+                units=list(re.compile(unit_pattern).finditer(before_data,tail.start()))
             unit_match = units[-1]; unit = unit_match[2]
             currencies = list(re.finditer(r'币种\s*[:：]\s*(人民币|美元|港元|欧元|日元|英镑)', before_data[unit_match.start():]))
             currency = currencies[-1][1] if currencies else unit_match[1] or '未载'
-            unit_quote = view.quote(unit_match.start(), label_match.start())
+            unit_quote = unit_view.quote(unit_match.start(),unit_end)
             if raw_source and (unit_quote not in raw_source or header_quote not in raw_source):
                 continue
             for row_index, row in enumerate(table[first_data:], first_data):
@@ -148,20 +164,22 @@ def accounting_grid_rows(pages, target, base, period, cutoff, metrics, raw_sourc
                         continue
                     quote = raw_source[start:end + len(tail_quote)]; quote_pages.append(following['page'])
                 yoy = compact(row[layout['change']['index']]).removesuffix('%')
-                if number(yoy) is None:
+                printed = number(yoy)
+                if printed is None and yoy not in {'','-','—','不适用'}:
                     continue
-                recomputed = (number(value) / number(previous) - 1) * 100 if number(previous) > 0 else None
-                conflict = recomputed is not None and abs(number(yoy) - recomputed) > Decimal('0.06')
+                recomputed = (number(value) / number(previous) - 1) * 100 if printed is not None and number(previous) > 0 else None
+                conflict = recomputed is not None and abs(printed - recomputed) > Decimal('0.06')
                 source_metric=label+(compact(continuation[1][0]) if continuation else '')
                 record = {**base, 'kind': 'financial_metric', 'metric': metric, 'source_metric': source_metric,
                     'entity': target, 'value': value, 'previous_value': previous, 'unit': unit, 'currency': currency,
                     'period': period, 'cutoff': cutoff, 'period_kind': 'interim' if interim else 'annual',
-                    'yoy': yoy + '%', 'computed_yoy_pct': str(round(recomputed, 4)) if recomputed is not None else None,
+                    'yoy': yoy + '%' if printed is not None else (yoy or '原表空白'),
+                    'computed_yoy_pct': str(round(recomputed, 4)) if recomputed is not None else None,
                     'printed_yoy_conflict': conflict, 'page': page['page'], 'pages': quote_pages,
                     'evidence_quote': quote, 'original_offset': raw_source.find(quote) if raw_source else None,
                     'context_quote': unit_quote, 'statistical_scope': 'issuer_main_accounting_table',
                     'previous_value_basis': layout['previous']['basis'] or '原表所载',
-                    'context': {'native_column_headers': headers, 'source_row_cells': row,
+                    'context': {'native_column_headers': headers, 'source_row_cells': row, 'unit_page':unit_page,
                                 'continuation_label': continuation[1][0] if continuation else ''},
                     'mode': '发行人主要会计数据表原列；不外推法人单体、独立业务或银行流水验证'}
                 before = layout['before']

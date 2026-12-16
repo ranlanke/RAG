@@ -34,6 +34,31 @@ def test_resume_is_a_fresh_finite_observation_and_keeps_provider_response():
     assert len(calls)==3
 
 
+@pytest.mark.parametrize('payload,expected', [
+    ({'error':{'code':'Arrearage','message':'private provider context'}},'Arrearage'),
+    ({'code':1113,'message':'private provider context'},'1113'),
+    ({'error':{'message':'Insufficient balance. private provider context'}},'insufficient_balance'),
+])
+def test_sdk_balance_payload_stops_before_a_retry_or_another_input(payload,expected):
+    calls = []
+    def provider(role,prompt):
+        calls.append((role,prompt))
+        failure = RuntimeError('request failed')
+        failure.status_code = 429
+        failure.body = payload
+        raise failure
+
+    invoke = bounded_company_invoke(provider,sleep=lambda *args:pytest.fail('balance attempted a retry'))
+    with pytest.raises(CompanyModelUnavailable) as stopped:
+        invoke('review','first')
+    assert stopped.value.diagnostic['category']=='balance'
+    assert stopped.value.diagnostic['provider_error_code']==expected
+    assert 'private provider context' not in str(stopped.value.diagnostic)
+    with pytest.raises(CompanyModelUnavailable) as replay:
+        invoke('review','different')
+    assert not replay.value.attempted and calls==[('review','first')]
+
+
 @pytest.mark.parametrize('status,category,retryable',[(401,'authentication',False),(402,'balance',False),
     (403,'permission',False),(429,'rate_limit',True),(500,'temporary_server',True),(503,'temporary_server',True),
     (413,'context_limit',False),(422,'configuration',False)])
@@ -131,3 +156,15 @@ def test_deferred_synthesis_cannot_pass_as_no_evidence():
     with pytest.raises(RuntimeError,match='归纳模型调用尚未完成'):
         ResearchWorkflow.__new__(ResearchWorkflow)._validate_delivery_report(
             project,_sparse_traceable_company_report('https://registry.test/company'))
+
+
+def test_optional_trace_binding_never_reissues_a_request_on_internal_type_error():
+    from report_agents.company_transport import with_optional_trace
+
+    calls=[]
+    def invoke(role,prompt,trace):
+        calls.append((role,prompt,trace))
+        raise TypeError('provider returned an invalid body')
+    with pytest.raises(TypeError,match='provider returned an invalid body'):
+        with_optional_trace(invoke)('原文审稿','同一份原文')
+    assert calls==[('原文审稿','同一份原文',None)]

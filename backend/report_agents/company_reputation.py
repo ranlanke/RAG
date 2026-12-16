@@ -24,6 +24,134 @@ except ImportError:
 TITLE='行业口碑、产品认可度与同业竞争地位研判'
 HEADINGS=('员工评价','竞品评价','合作方评价','行业地位','技术实力','综合软实力','同业对标')
 VERSION='company-reputation-v5-attributed-original-research'
+
+_INTERIM_COMPETITION = re.compile(
+    r'(20\d{2})年半年度报告中指出，ToB服务市场竞争更加激烈，部分厂商采取低价策略，'
+    r'大型央国企内部成立数科公司，且更多厂商（含大型互联网公司）进入该市场。'
+    r'少数央/国企信息化公司正在自研软件及技术平台，对部分高端市场带来一定影响。'
+)
+_INTERIM_CUSTOMER_REPLACEMENTS = re.compile(
+    r'截至(20\d{2})年上半年，?'
+    r'累计替换(\d+)多家大型企业使用的国际厂商系统，一级央企累计签约(\d+)家。'
+)
+_INTERIM_CUSTOMER_INCOME = re.compile(
+    r'在中型企业市场，(20\d{2})年上半年实现收入([\d,]+)万元，同比增长([\d.]+)%，云订阅收入占比达([\d.]+)%。'
+    r'在小微企业市场，控股子公司([^，。\n]+?)报告期内实现业务总收入([\d,]+)万元，同比增长([\d.]+)%，'
+    r'云订阅收入占比([\d.]+)%。'
+)
+
+
+def project_interim_customer_scope(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Keep parent and subsidiary customer measures on the issuer's original bases."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    claims = (list(_INTERIM_COMPETITION.finditer(section)) +
+              list(_INTERIM_CUSTOMER_REPLACEMENTS.finditer(section)) +
+              list(_INTERIM_CUSTOMER_INCOME.finditer(section)))
+    if not claims:
+        return section
+    originals = []
+    issuer = match_compact(target)
+    for sid,pages in _exchange_pages(sources,cutoff):
+        if indexed_ids is not None and sid not in indexed_ids:
+            continue
+        cover = match_compact(pages[1])
+        period = re.search(rf'{re.escape(issuer)}(20\d{{2}})年半年度报告',cover)
+        if period:
+            originals.append((period[1],sid,{page:match_compact(raw) for page,raw in pages.items()}))
+    edits = []
+    for claim in claims:
+        year = claim[1]
+        if claim.re is _INTERIM_COMPETITION:
+            anchors = ('市场竞争更加激烈，有的厂商价格偏低，大型央国企内部成立数科公司',
+                       '更多厂商（含大型互联网公司）进入企业服务（tob）市场',
+                       '少数央/国企信息化公司正在自研软件及技术平台，会对部分高端市场带来一定影响')
+            text = claim[0][:-1]
+        elif claim.re is _INTERIM_CUSTOMER_REPLACEMENTS:
+            _,customers,central = claim.groups()
+            anchors = (f'累计替换{customers}多家大型企业使用的国际厂商系统',
+                       rf'一级央企新增签约\d+家，累计签约{central}家')
+            text = claim[0][:-1]
+        else:
+            _,mid,mid_growth,mid_cloud,subsidiary,small,small_growth,small_cloud = claim.groups()
+            subsidiary_key = match_compact(subsidiary)
+            cloud_amount = r'其中，云订阅收入[\d,]+万元，同比增长[\d.]+%'
+            anchors = (
+                rf'公司中型企业客户业务实现收入{mid}万元，同比增长{re.escape(mid_growth)}%，{cloud_amount}，'
+                rf'占中型企业客户业务整体收入的比重达{re.escape(mid_cloud)}%',
+                rf'公司控股子公司{re.escape(subsidiary_key)}实现小微企业客户业务收入{small}万元，'
+                rf'同比增长{re.escape(small_growth)}%，{cloud_amount}，占{re.escape(subsidiary_key)}整体收入的比重达'
+                rf'{re.escape(small_cloud)}%',
+            )
+            text = (f'{year}年上半年，公司中型企业客户业务收入{mid}万元，同比增长{mid_growth}%，'
+                    f'云订阅收入占该业务收入的{mid_cloud}%。控股子公司{subsidiary}的小微企业客户业务收入'
+                    f'{small}万元，同比增长{small_growth}%，云订阅收入占{subsidiary}整体收入的{small_cloud}%')
+        witnesses = {(sid,page) for period,sid,pages in originals if period==year for page,body in pages.items()
+                     if all(re.search(anchor,body) for anchor in anchors)}
+        if len(witnesses)==1:
+            sid,page = witnesses.pop()
+            edits.append((claim.start(),claim.end(),f'{text}（半年报 PDF 第 {page} 页）。[{sid}]'))
+    for start,end,text in sorted(edits,reverse=True):
+        section = section[:start]+text+section[end:]
+    return section
+
+
+_OVERSEAS_RECAP = re.compile(
+    r'(?m)^\*[ \t]+\*\*海外业务规模：\*\* 截至(?P<prior>20\d{2})年末，公司在40多个国家和地区累计销售并交付超过\s*'
+    r'\*\*(?P<sold>[\d,]+)家\*\*[^\n]*\n'
+    r'\*[ \t]+\*\*最新进展：\*\* 截至(?P<annual>20\d{2})年/(?P<interim>20\d{2})年报告期，累计服务超\s*'
+    r'\*\*(?P<served>[\d,]+)家\*\*[^\n]*$'
+)
+
+
+def project_overseas_service_scope(section, target, sources, cutoff='', *, indexed_ids=None, preferred_ids=()):
+    """Keep sales and delivery, cumulative service and service footprint in their own periods."""
+    from .company_growth_review import _exchange_pages
+    from .company_text import match_compact
+
+    recap = _OVERSEAS_RECAP.search(section)
+    if not recap:
+        return section
+    originals = list(_exchange_pages(sources,cutoff))
+    def witnesses(title, excerpts):
+        pages_by_content=defaultdict(set)
+        header=re.compile(re.escape(match_compact(target+title))+r'(?!摘要)')
+        for sid,pages in originals:
+            if (indexed_ids is not None and sid not in indexed_ids) or not header.search(match_compact(pages[1])):
+                continue
+            for page,raw in pages.items():
+                body=match_compact(raw)
+                if all(value in body for value in excerpts):
+                    pages_by_content[page,body].add(sid)
+        return {(min(ids,key=lambda sid:(sid not in preferred_ids,sid)),page)
+                for (page,_),ids in pages_by_content.items()}
+
+    prior_claim = (f'截至目前，公司已在40多个国家和地区，累计销售并交付超过{recap["sold"]}家海外大型及中型企业客户，'
+                   '其中海外本地客户占60%，中企出海客户占40%',
+                   '海外业务收入同比增长超50%。新设立越南、日本、墨西哥、德国及阿联酋子公司')
+    annual_claim = (f'截至报告期末，公司累计服务超{recap["served"]}家海外大型与中型企业及公共组织客户',
+                    '具备40多个国家及地区交付经验，其中60%为海外本地客户，40%为中企出海客户')
+    interim_claim = ('形成覆盖40余个国家和地区、辐射100多个国家和地区的全球服务网络',)
+    prior = witnesses(recap['prior']+'年年度报告',prior_claim)
+    annual = witnesses(recap['annual']+'年年度报告',annual_claim)
+    interim = witnesses(recap['interim']+'年半年度报告',interim_claim)
+    if any(len(matches)!=1 for matches in (prior,annual,interim)):
+        return section
+    (pid,ppage),(aid,apage),(iid,ipage) = (next(iter(matches)) for matches in (prior,annual,interim))
+    interim_page = next(pages[ipage] for sid,pages in originals if sid==iid and ipage in pages)
+    reported_clients = re.search(r'海外客户数量突破([\d,]+)家。',match_compact(interim_page))
+    if not reported_clients:
+        return section
+    replacement = (
+        f'{recap["prior"]}年年报披露时，公司在40多个国家和地区累计销售并交付超过{recap["sold"]}家海外大中型企业客户，'
+        f'其中海外本地客户占60%，中企出海客户占40%。该年度海外业务收入同比增长超50%，'
+        f'在越南、日本、墨西哥、德国和阿联酋新设子公司（年报 PDF 第 {ppage} 页）。[{pid}]'
+        f'{recap["annual"]}年末累计服务超过{recap["served"]}家海外大中型企业及公共组织，'
+        f'具备40多个国家和地区的交付经验，其中海外本地客户占60%，中企出海客户占40%（年报 PDF 第 {apage} 页）。[{aid}]'
+        f'{recap["interim"]}年半年报披露海外客户数量突破{reported_clients[1]}家，服务网络覆盖40余个国家和地区、'
+        f'辐射100多个国家和地区（半年报 PDF 第 {ipage} 页）。[{iid}]各期客户范围和业务口径有差异，无法据此计算客户增量。')
+    return section[:recap.start()]+replacement+section[recap.end():]
 METRICS={
  '员工满意度分数':('员工评价','分数'), '员工敬业度分数':('员工评价','分数'),
  '客户满意度':('综合软实力','%'), '接获的客户投诉数目':('综合软实力','宗'),
@@ -33,6 +161,387 @@ METRICS={
  '接获关于产品及服务的投诉处理率':('综合软实力','%'),
  '用户满意度':('综合软实力','%'), '产品及服务投诉率':('综合软实力','%'),
 }
+
+
+def issuer_quoted_market_position(target, sources, evidence_ids, *, as_of=None):
+    """Separate an issuer's quoted ranking from an independent comparison."""
+    from .company_risk_register import later_than_research_cutoff
+    from .company_source_review import evidence_id
+
+    if not sources or not evidence_ids:
+        return None
+    hosts=_issuer_hosts(sources,target)
+    issuer_title=compact(target)
+    cited=set(evidence_ids)
+    candidates=[]
+    passage=re.compile(
+        r'(?:据|根据)(?P<publisher>[\u3400-\u9fffA-Za-z0-9、及和／/（）()]{2,36}?)'
+        r'(?:报告|数据)(?:显示|表明)[，,](?P<rank>[^。；]{0,180}(?:位居|排名|跻身)[^。；]{0,120})')
+    for source in sources:
+        eid=evidence_id(source)
+        title=re.fullmatch(re.escape(issuer_title)+r'(20\d{2})年年度报告',compact(get(source,'title')))
+        if (eid not in cited or not title or not management_issuer(source,target,hosts)
+                or (as_of and later_than_research_cutoff(source,as_of))
+                or source_body(source)[1]=='discovery_summary'):
+            continue
+        for page in document_pages(source):
+            match=passage.search(re.sub(r'\s+','',page['text']))
+            if match and ('市场' in match['rank'] or '行业' in match['rank']):
+                candidates.append((int(title[1]),eid,page['page'],match['publisher'],match['rank']))
+                break
+    if not candidates:
+        return None
+    year,eid,page,publisher,quote=max(candidates)
+    return {'id':'competition','support_ids':[],'evidence_ids':[eid],
+            'source_location':{'year':year,'page':page,'publisher':publisher,'ranking_quote':quote},
+            'text':(f'{year}年年度报告转引{publisher}的市场排名（PDF 第 {page} 页）。'
+                    '独立核定竞争位次仍需原统计口径、样本和同期可比数据。')}
+
+
+
+def assessment_market_scope(target,sources,annual_ids,cutoff='',*,indexed_ids=None):
+    """Independently bind the two report scopes to their native disclosures."""
+    from .company_listing_application import issuer_application_market_position
+
+    annual=issuer_quoted_market_position(target,sources,annual_ids,as_of=cutoff)
+    if not annual:
+        return None
+    listing=issuer_application_market_position(target,sources,cutoff,indexed_ids=indexed_ids)
+    if not listing:
+        return None
+    location=annual['source_location']
+    sid,=annual['evidence_ids']
+    application=listing['source_id']
+    _,_,revenue,share=listing['rows'][0]
+    amount=format((Decimal(revenue)*10).normalize(),'f')
+    annual_rank=re.search(r'位居([^，。；]{2,52}?第[一二三四五六七八九十\d]+位)，'
+                          r'蝉联([^，。；]{2,52}?第[一二三四五六七八九十\d]+位)',location['ranking_quote'])
+    rankings=('，原文列示'+annual_rank[1]+'及'+annual_rank[2]) if annual_rank else ''
+    narrative=(
+        f'{location["year"]}年年报转引{location["publisher"]}的市场排名{rankings}'
+        f'（年报 PDF 第 {location["page"]} 页）。[{sid}]'
+        f'港交所刊载的上市申请稿按{listing["year"]}年收入比较{listing["market"]}'
+        f'（申请稿 PDF 第 {listing["context_page"]} 页）。[{application}]'
+        f'本公司口径内收入{amount}亿元、市场份额{share}%（申请稿 PDF 第 {listing["table_page"]} 页）。[{application}]'
+        f'该研究由发行人委托{listing["commissioner"]}编制'
+        f'（申请稿 PDF 第 {listing["method_page"]} 页）。[{application}]'
+        '两项披露各有地域和市场范围。独立核定竞争位次仍需原始研究和同口径同行数据。')
+    return {'id':'competition','text':narrative,'support_ids':[],
+            'evidence_ids':[sid,application],'paragraphs':[{'text':narrative,'evidence_ids':[sid,application]}],
+            'locations':[{'evidence_id':sid,'page':location['page']},
+                         *({'evidence_id':application,'page':listing[name]} for name in ('context_page','table_page','method_page'))]}
+
+
+def project_assessment_market_scope(section,target,sources,cutoff='',*,indexed_ids=None):
+    anchor=re.search(r'(?ms)^### 竞争位置的证据边界\n\n(?P<block>[^\n]+)',section)
+    if not anchor:
+        return section,[]
+    old=anchor['block']
+    previous=re.fullmatch(
+        r'公司定期报告转引[^。\n]{2,85}的排名(?:（20\d{2}年年度报告 PDF 第 \d+ 页）)?。'
+        r'(?:本次掌握的是转引资料，市场份额、样本和竞品同期数据仍需要原报告支持。暂不形成独立竞争位次。)?'
+        r'\[E-[0-9A-F]{12}\]',old)
+    if not previous:
+        return section,[]
+    cited=cited_evidence_ids(old)
+    if indexed_ids is not None:
+        cited=set(cited)&indexed_ids
+    proof=assessment_market_scope(target,sources,cited,cutoff,indexed_ids=indexed_ids)
+    if not proof or proof['text']==old:
+        return section,[]
+    return section[:anchor.start('block')]+proof['text']+section[anchor.end('block'):],[old]
+
+
+def verified_assessment_market_block(block,target,sources,cutoff,indexed_ids):
+    cited=cited_evidence_ids(block)
+    if not cited or not set(cited)<=indexed_ids:
+        return False
+    proof=assessment_market_scope(target,sources,cited,cutoff,indexed_ids=indexed_ids)
+    return bool(proof and block.strip()==proof['text'])
+
+
+_RANK_ROW_2025 = re.compile(
+    r'(?m)^根据[^。\n]{4,50}(?P<year>20\d{2})年年度报告披露，公司在全球及中国市场的行业地位通过第三方机构报告进行了界定。'
+    r'据IDC及赛迪顾问报告显示，公司位居全球企业级应用软件市场第九位，蝉联中国企业级应用软件市场第一位。'
+    r'在细分领域方面，公司在中国[^。\n]{20,220}均实现市场占有率第一。'
+    r'此外，据Gartner报告显示，公司在财务云、资产管理云市场占有率分别位居全球第五位、第七位，'
+    r'均为亚太第一位，并入选Gartner千人以上规模企业HCM魔力象限。'
+    r'上述排名数据来源于公司引用的第三方研究机构报告，具体统计口径（如分母定义、样本范围）'
+    r'未在年报正文中详细展开，仅列示了排名结果及覆盖的市场领域。\[(?P<sid>E-[0-9A-F]{12})\]$'
+)
+_RANK_ROW_2024 = re.compile(
+    r'(?m)^根据[^。\n]{4,50}(?P<year>20\d{2})年年度报告披露，公司在全球及中国市场的竞争地位'
+    r'通过第三方机构（Gartner、IDC、赛迪）的排名进行界定。'
+    r'在全球市场方面，公司被描述为“全球高生产力aPaaS市场”、“全球ERP SaaS市场”及'
+    r'“全球财务（FMS）市场TOP10中唯一的亚太厂商”，同时也是“全球资产管理（EAM）市场TOP10中唯一的亚洲厂商”。'
+    r'此外，公司是唯一入选“千人以上规模企业HCM云魔力象限”和“面向服务导向型企业ERP云魔力象限荣誉企业”的中国厂商。'
+    r'\n\n在中国市场方面，报告指出公司持续蝉联[^。\n]{25,160}细分市场的第一名。'
+    r'特别是在“中国超大型及大型企业应用SaaS市场”，公司连续多年稳居市场占有率第一。'
+)
+_CURRENT_ANNUAL_RANK = re.compile(
+    r'据(?P<publisher>IDC及赛迪顾问)报告显示，公司(?P<positions>位居全球企业级应用软件市场第九位，'
+    r'蝉联中国企业级应用软件市场第一位)，(?P<segments>并在中国企业资源管理[^。]{20,245}实现市场占有率第一)。'
+    r'据Gartner报告显示，公司(?P<gartner>在财务云、资产管理云市场占有率分别位居全球第五位、第七位，'
+    r'均为亚太第一位，并入选Gartner千人以上规模企业HCM魔力象限)。'
+)
+_OLDER_ANNUAL_RANK = re.compile(
+    r'公司(?P<gartner>是全球高生产力aPaaS市场、全球ERPSaaS市场、全球财务（FMS）市场TOP10中唯一的亚太厂商，'
+    r'全球资产管理（EAM）市场TOP10中唯一的亚洲厂商，也是唯一入选千人以上规模企业HCM云魔力象限、'
+    r'面向服务导向型企业ERP云魔力象限荣誉企业的中国厂商)（源自Gartner报告）；'
+    r'公司(?P<idc>持续蝉联中国aPaaS、中国SaaS、中国企业应用SaaS、中国ERP云、中国财务（FM）云、中国人力（HRM）云、'
+    r'中国CRM云等市场第一，并在中国超大型及大型企业应用SaaS市场连续多年稳居市场占有率第一)（源自IDC、赛迪报告）。'
+)
+
+
+def _annual_brand_rankings(target,sources,year,cutoff,indexed_ids,*,sid=None,older=False,expected=None):
+    from .company_growth_review import _exchange_pages
+
+    title=compact(target+year+'年年度报告')
+    proof={}
+    specification=_OLDER_ANNUAL_RANK if older else _CURRENT_ANNUAL_RANK
+    for eid,pages in _exchange_pages(sources,cutoff):
+        if ((sid and eid!=sid) or (indexed_ids is not None and eid not in indexed_ids)
+                or title not in compact(pages[1]) or compact('公司代码') not in compact(pages[1])):
+            continue
+        for page,body in pages.items():
+            native=re.sub(r'\s+','',match_text(body))
+            match=specification.search(native)
+            if match and '品牌发展情况' in native:
+                proof[eid,page]=match.groupdict()
+    if len(proof)!=1:
+        return None
+    (eid,page),claims=proof.popitem()
+    if expected is not None and any(compact(claims.get(key,''))!=compact(value) for key,value in expected.items()):
+        return None
+    cite=f'（年报 PDF 第 {page} 页）。[{eid}]'
+    if older:
+        text=(f'{year}年年报转引Gartner报告，称公司'+claims['gartner']+cite+'\n\n'+
+              '同页转引IDC及赛迪报告，称公司'+claims['idc']+cite)
+    else:
+        text=(f'{year}年年报转引{claims["publisher"]}报告，称公司{claims["positions"]}，{claims["segments"]}'+cite+'\n\n'+
+              f'同页转引Gartner报告，称公司{claims["gartner"]}'+cite)
+    text=text.replace('ERPSaaS','ERP SaaS').replace('企业应用SaaS','企业应用 SaaS')
+    return text+'完整样本、市场分母和同口径同行数据仍待核对。'
+
+
+def project_annual_rankings(section,target,sources,cutoff='',*,indexed_ids=None):
+    """Use the native issuer page for rankings and separate different studies."""
+    ranges=[]
+    for pattern in (_RANK_ROW_2025,_RANK_ROW_2024):
+        for match in pattern.finditer(section):
+            quote=_annual_brand_rankings(target,sources,match['year'],cutoff,indexed_ids,
+                                         sid=match.groupdict().get('sid'),older=pattern is _RANK_ROW_2024)
+            if quote:
+                ranges.append((match,quote))
+    for match,quote in sorted(ranges,key=lambda item:item[0].start(),reverse=True):
+        section=section[:match.start()]+quote+section[match.end():]
+    overstatement='本次已核对的资料中包含了源自IDC、赛迪及Gartner的市场份额排名及行业地位描述，证实了公司在特定细分市场的领先位置。'
+    if overstatement in section:
+        if ranges or any(
+                (proof:=_annual_brand_rankings(target,sources,year,cutoff,indexed_ids,sid=sid,older=older)) and proof in section
+                for sid,year in _rank_annual_sources(target,sources,set(cited_evidence_ids(section)),cutoff)
+                for older in (False,True)):
+            section=section.replace(overstatement,'本次核到了发行人定期报告对IDC、赛迪和Gartner研究的转引。各排名适用于原披露的市场及地域范围。',1)
+    return section
+
+
+def verified_annual_rankings_rewrite(section,finding,target,sources,indexed_ids,cutoff=''):
+    """Reconcile only the material, issuer-bound ranking claims that survive projection."""
+    original=finding['text'].strip()
+    old=re.sub(r'\s+','',match_text(original))
+    source_ids=finding.get('evidence_ids',())
+    citations=set(source_ids)&indexed_ids
+    if not citations:
+        return False
+    if finding.get('aspect')=='同业对标' and len(source_ids)==1 and set(source_ids)<=indexed_ids:
+        old_cited=original+f'[{source_ids[0]}]'
+        revised=project_annual_rankings(old_cited,target,sources,cutoff,indexed_ids=indexed_ids)
+        if revised!=old_cited and compact(revised) in compact(section):
+            return True
+    older=('据原文披露：「是全球高生产力aPaaS市场、全球ERPSaaS市场、全球财务（FMS）市场TOP10中唯一的亚太厂商，'
+           '也是全球资产管理（EAM）市场TOP10中唯一的亚洲厂商」')
+    if finding.get('aspect')=='综合软实力' and old==older:
+        return any((quote:=_annual_brand_rankings(target,sources,year,cutoff,indexed_ids,sid=eid,older=True))
+                   and quote in section for eid,year in _rank_annual_sources(target,sources,citations,cutoff))
+    if (finding.get('aspect')!='同业对标' or not old.startswith('根据'+compact(target)+'披露的年度报告（来源：')
+            or not old.endswith('上述数据明确了公司在企业级应用软件赛道中的头部竞争地位及主要对标维度。')):
+        return False
+    native_claims=_CURRENT_ANNUAL_RANK.search(
+        old.replace('。在具体细分领域，公司在','，并在').replace('此外，据','据'))
+    if not native_claims:
+        return False
+    for sid,year in _rank_annual_sources(target,sources,indexed_ids,cutoff):
+        quote=_annual_brand_rankings(target,sources,year,cutoff,indexed_ids,sid=sid,expected=native_claims.groupdict())
+        if quote and quote in section:
+            return True
+    return False
+
+
+def _rank_annual_sources(target,sources,indexed_ids,cutoff):
+    from .company_growth_review import _exchange_pages
+
+    prefix=re.escape(compact(target))
+    for eid,pages in _exchange_pages(sources,cutoff):
+        year=re.search(prefix+r'(20\d{2})年年度报告',compact(pages[1]))
+        if eid in indexed_ids and year:
+            yield eid,year[1]
+
+
+def align_quoted_market_locator(section,target,sources):
+    match=re.search(r'(?ms)^### 竞争位置的证据边界\n\n(?P<block>[^\n]+)',section)
+    if not match:
+        return section,[]
+    block=match['block']
+    lead=re.match(r'公司定期报告转引(?P<publisher>[^\n。]{2,36}?)对[^\n。]{2,40}的排名(?=。)',block)
+    if not lead:
+        return section,[]
+    proof=issuer_quoted_market_position(target,sources,cited_evidence_ids(block))
+    if not proof:
+        return section,[]
+    publisher_separator=r'[及与和、/／]'
+    actual=re.split(publisher_separator,compact(proof['source_location']['publisher']))
+    if re.split(publisher_separator,compact(lead['publisher']))!=actual:
+        return section,[]
+    year,page=(proof['source_location'][key] for key in ('year','page'))
+    at=match.start('block')+lead.end()
+    return section[:at]+f'（{year}年年度报告 PDF 第 {page} 页）'+section[at:],[block]
+
+
+def consolidate_research_certification(section, target, sources, indexed_ids):
+    """Keep the disclosed AI practices and certification in their respective paragraphs."""
+    from .company_evidence import source_body
+    from .company_source_review import evidence_id
+
+    if '在人工智能' not in section or 'ISO/IEC 42001:2023' not in section:
+        return section,[]
+    anchors=('代码辅助生成','异常排查','评审优化')
+    blocks=section.split('\n\n')
+    certified={}
+    for source in sources:
+        eid=evidence_id(source)
+        if eid not in indexed_ids or f'[{eid}]' not in section:
+            continue
+        raw,origin=source_body(source)
+        raw=re.sub(r'\s+','',raw)
+        if origin!='discovery_summary' and all(token in raw for token in (*anchors,'ISO/IEC42001:2023')):
+            certified[eid]=raw
+    if not certified:
+        return section,[]
+    archive=[]
+    for index,block in enumerate(blocks):
+        if not block.startswith(target+'在人工智能') or '\n' in block:
+            continue
+        sentences=block.split('。')
+        if len(sentences) not in (4,5) or sentences[-1] or not all(anchor in sentences[1] for anchor in anchors):
+            continue
+        if 'ISO/IEC 42001:2023人工智能管理体系国际认证' not in sentences[2]:
+            continue
+        if ('具备行业领先地位' in sentences[0] and '年度报告披露' in sentences[1]
+                and len(sentences)==5 and '上述信息源自公司官方披露' in sentences[3]):
+            for eid in certified:
+                if not any('年度报告披露' in item and '通过 ISO/IEC 42001:2023' in item and f'[{eid}]' in item
+                           for item in blocks if item is not None):
+                    continue
+                blocks[index]=(f'年报披露了公司将 AI 用于研发流程的做法。'
+                               f'判断这些做法的相对成效，仍需同口径的第三方测试或同业数据。[{eid}]')
+                archive.append(block)
+                break
+        if ('具备一定技术积累' in sentences[0] and '披露的董事会文件' in sentences[1]
+                and len(sentences)==4 and index+1<len(blocks)
+                and blocks[index+1].startswith('在产品认可度方面，同一来源显示')):
+            award=re.search(r'20\d{2}中国AI智能体百强',blocks[index+1])
+            if not award:
+                continue
+            for eid,raw in certified.items():
+                if award[0] not in raw:
+                    continue
+                if not any(all(anchor in item for anchor in anchors) and f'[{eid}]' in item for item in blocks[:index] if item is not None):
+                    continue
+                if not any('通过 ISO/IEC 42001:2023' in item for item in blocks if item is not None):
+                    continue
+                blocks[index]=None
+                archive.extend((block,blocks[index+1]))
+                blocks[index+1]=blocks[index+1].replace(
+                    '在产品认可度方面，同一来源显示',f'在产品认可度方面，公司公开披露资料[{eid}]显示',1)
+                break
+    return '\n\n'.join(block for block in blocks if block is not None),archive
+
+
+def align_employee_feedback(section, target, sources, indexed_ids, *, people_section=''):
+    """Put the verified survey ahead of policy context and keep distinct disclosures."""
+    from .company_people import align_people_source_scope, annual_turnover_disclosure
+
+    match=re.search(r'(?ms)^### 员工评价\n\n(?P<body>.*?)(?=^### |\Z)',section)
+    if not match:
+        return section,[]
+    body=match['body']
+    origin=re.compile(r'调查原件见20\d{2}年可持续发展报告 PDF 第 \d+ 页。\[(E-[0-9A-F]{12})\]')
+    cited,_=align_people_source_scope(origin.sub('',body,count=1),target,sources,survey_source_ids=indexed_ids)
+    locator=origin.search(cited)
+    if not locator:
+        return section,[]
+    blocks=cited.rstrip('\n').split('\n\n')
+    first=next(i for i,block in enumerate(blocks) if locator[0] in block)
+    shared_sources=set(cited_evidence_ids(blocks[first]))
+    score=re.compile(r'20\d{2}年，公司员工满意度调查得分为\d{1,3}分（满分\d{1,3}分），'
+                     r'共计[0-9,]+名员工参与(?:该|满意度)调查。')
+    survey=score.search(blocks[first])
+    if not survey:
+        return section,[]
+    people_survey=score.search(people_section)
+    details_in_people=bool(people_survey and
+        re.sub(r'(?:该|满意度)调查','调查',people_survey[0])==
+        re.sub(r'(?:该|满意度)调查','调查',survey[0]) and locator[1] in cited_evidence_ids(people_section))
+    management_terms=('董事会','业绩','年薪定级','岗位安排','绩效奖金制')
+    described_management=any(block.startswith('根据') and '年度报告披露' in block and
+        all(term in block for term in management_terms) for block in blocks)
+    identical=re.compile(re.escape(survey[0].split('名员工参与')[0])+r'名员工参与(?:该|满意度)调查[。；]')
+    scoped=re.compile(r'[，,]?但本次(?:提供的)?(?:本次)?已核对的资料中尚未见到普通员工的满意度调查、')
+    interpretation=('并未提供员工对公司管理、文化或工作环境的主动主观评价数据'
+                    '（如满意度调查、离职率分析或员工访谈记录）')
+    turnover_gap='本次核对尚未见到第三方独立访谈记录或具体的员工离职率等量化评价指标。'
+    turnover=annual_turnover_disclosure(target,sources,indexed_ids) if turnover_gap in body else None
+    for i,block in enumerate(blocks):
+        block=scoped.sub('。本次核对尚未见到',block)
+        if i==first:
+            block=block.replace('基于上述满意度得分及参与人数，可对员工对公司的整体评价进行初步研判。',
+                                '该得分反映参与调查员工的反馈。问卷发放范围和分项结果仍待核对。')
+            if details_in_people and all(word in block[:survey.start()] for word in ('敬业度','同事关系','学习与发展')):
+                block='据公司可持续发展报告披露，'+block[survey.start():]
+                source=origin.search(block)
+                assert source is not None
+                limit='该得分反映参与调查员工的反馈。问卷发放范围和分项结果仍待核对。'
+                remaining=block[source.end():].replace(limit,'',1)
+                block=block[:source.end()]+'参与者反馈及调查口径见第8章。'
+                if remaining.strip():
+                    block+='\n\n'+remaining.strip()
+        if (described_management and block.startswith('**高管考评机制**') and
+                all(term in block for term in management_terms) and not re.search(r'\d',block)):
+            block=''
+        if turnover and turnover_gap in block:
+            eid=turnover['evidence_id']
+            summary=f'公司已披露{turnover["period"]}整体员工流失率'
+            if any('整体员工流失率' in line and turnover['period'] in line and turnover['value']+'%' in line
+                   and f'[{eid}]' in line for line in people_section.splitlines()):
+                summary+='，具体口径见第8章'
+            else:
+                summary+=f'为{turnover["value"]}%（PDF 第 {turnover["page"]} 页）'
+            block=block.replace(turnover_gap,'本次核对尚未见到第三方独立访谈记录。'+summary+f'。[{eid}]')
+        if block.startswith('**局限说明**'):
+            block=block.replace('，但'+interpretation,'。这些激励执行数据应与员工反馈分开解读')
+        if i!=first and shared_sources.intersection(cited_evidence_ids(block)):
+            block=identical.sub('',block,count=1)
+        if details_in_people and i!=first and '校企活动' in block and '学生参与' in block:
+            lead=re.match(r'^根据[^。]*内部满意度调查数据及雇主品牌反馈。调查围绕[^。]*闭环管理机制。',block)
+            if lead and not cited_evidence_ids(lead[0]):
+                block='以下是公司披露的校招活动和学生反馈。'+block[lead.end():]
+        blocks[i]=block
+    blocks.insert(0,blocks.pop(first))
+    revised='\n\n'.join(block for block in blocks if block)+body[len(body.rstrip('\n')):]
+    if revised==body:
+        return section,[]
+    tail=section[match.end('body'):].replace('、量化满意度评分（如NPS）','、独立采集的量化满意度评分（如NPS）')
+    return section[:match.start('body')]+revised+tail,[body.rstrip()]
 
 
 def _value(value,unit):
@@ -432,7 +941,7 @@ def render_reputation(package):
         for finding in package.get('findings',[]):
             if finding['aspect']==heading:lines+=['',finding['fact']+refs(finding)]
         lines+=['']
-    lines+=['### 需要补充的评价与对标材料','']+['- '+x for x in package['information_gaps']]
+    lines+=['**评价与对标的资料限制**','']+['- '+x for x in package['information_gaps']]
     return '\n'.join(lines)
 
 
