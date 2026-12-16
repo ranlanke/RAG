@@ -46,15 +46,15 @@ def test_budget_never_truncates_a_statement_or_drops_its_licensed_metric():
         bounded_writer_package(package, 2, 1)
 
 
-@pytest.mark.parametrize('quote', [
-    '机器人产业是指机器人技术研发和应用涉及的硬件产品生产、系统应用和集成服务。',
-    '机器人上游零部件面临核心部件依赖，供应瓶颈主要集中于所述关键部件。',
-    '机器人各环节价值分配取决于产品、系统集成和应用服务等不同业务。',
+@pytest.mark.parametrize('quote,chain_task', [
+    ('机器人产业是指机器人技术研发和应用涉及的硬件产品生产、系统应用和集成服务。', False),
+    ('机器人上游零部件面临核心部件依赖，供应瓶颈主要集中于所述关键部件。', True),
+    ('机器人各环节价值分配取决于产品、系统集成和应用服务等不同业务。', False),
 ])
-def test_definition_and_bottleneck_material_do_not_require_a_full_chain_list(quote):
+def test_definition_and_bottleneck_material_do_not_require_a_full_chain_list(quote, chain_task):
     f = card(quote, module='行业定义与边界')
     assert f['fact_contract']['report_admitted'] and chapter_admitted(f, 2)
-    assert 'chain' not in f['fact_contract']['tasks']
+    assert ('chain' in f['fact_contract']['tasks']) is chain_task
     invalid = deepcopy(f); invalid['fact_contract']['report_admitted'] = False
     assert not chapter_admitted(invalid, 2)
 

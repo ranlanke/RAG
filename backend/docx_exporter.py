@@ -43,6 +43,8 @@ WORD_RELS_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </Relationships>
 """
 
+INDUSTRY_CAPTION_STYLE_XML = '<w:style w:type="paragraph" w:styleId="IndustryCaption"><w:name w:val="Industry Caption"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:color w:val="64748B"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>'
+
 STYLES_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="21"/></w:rPr></w:style>
@@ -53,7 +55,6 @@ STYLES_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   <w:style w:type="paragraph" w:styleId="PersonEvidenceLabel"><w:name w:val="Person Evidence Label"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="0" w:after="60" w:line="276" w:lineRule="auto"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="IndustryFinding"><w:name w:val="Industry Finding"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:fill="EFF5FA"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="365F7C"/></w:pBdr><w:ind w:left="180" w:right="120"/><w:spacing w:before="120" w:after="140" w:line="300" w:lineRule="auto"/></w:pPr><w:rPr><w:color w:val="17364D"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="IndustryCaption"><w:name w:val="Industry Caption"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:color w:val="64748B"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="34"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:after="240"/></w:pPr><w:rPr><w:color w:val="64748B"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="20"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="ReportTitle"><w:name w:val="Report Title"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="34"/></w:rPr></w:style>
@@ -250,7 +251,7 @@ def _table(
             weights = [14, 16, 17, 25, 7, 21]
         elif headers == ['风险维度', '评估状态', '模型分值', '风险等级', '判断依据或未评分原因', '证据编号']:
             weights = [17, 12, 10, 10, 34, 17]
-        elif headers == ['优先级', '核验事项', '下一步与完成条件']:
+        elif industry and headers == ['优先级', '核验事项', '下一步与完成条件']:
             weights = [10, 23, 67]
         elif headers == ['比较方向', '原文信息', '适用边界']:
             weights = [17, 58, 25]
@@ -430,23 +431,26 @@ def _image_payload(target: str) -> tuple[bytes, str] | None:
     return None
 
 
-def _image_drawing(rid: str, alt: str, data: bytes, *, keep_next: bool = False) -> str:
+def _image_drawing(rid: str, alt: str, industry_image: bytes | None = None) -> str:
     aspect_ratio = 0.68
-    try:
-        from PIL import Image
+    if industry_image is not None:
+        try:
+            from PIL import Image
 
-        with Image.open(BytesIO(data)) as image:
-            aspect_ratio = image.height / image.width
-    except Exception:
-        pass
+            with Image.open(BytesIO(industry_image)) as image:
+                aspect_ratio = image.height / image.width
+        except Exception:
+            pass
     width_inches = min(5.8, 6.8 / aspect_ratio)
     cx = max(1, int(width_inches * 914400))
     cy = max(1, int(min(6.8, width_inches * aspect_ratio) * 914400))
     doc_id = int(re.sub(r"\D", "", rid) or "1")
     alt = _esc(alt or "image")
-    keep_xml = '<w:keepNext/>' if keep_next else ''
+    props = '<w:jc w:val="center"/><w:spacing w:before="120" w:after="120"/>'
+    if industry_image is not None:
+        props = '<w:keepNext/><w:spacing w:before="120" w:after="120"/><w:jc w:val="center"/>'
     return f"""
-<w:p><w:pPr>{keep_xml}<w:spacing w:before="120" w:after="120"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>
+<w:p><w:pPr>{props}</w:pPr><w:r><w:drawing>
 <wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0">
   <wp:extent cx="{cx}" cy="{cy}"/>
   <wp:docPr id="{doc_id}" name="{alt}" descr="{alt}"/>
@@ -698,7 +702,7 @@ def markdown_to_docx_bytes(
                 has_caption=(company_claim_index or person_claim_index) and bool(re.match(r'^#{2,6}\s+',previous)) and _clean_inline_markdown(re.sub(r'^#{2,6}\s+','',previous))==alt
                 if not industry_document and not has_caption:
                     body.append(_paragraph(alt, style="SectionHeading", evidence_bookmarks=evidence_bookmarks, keep_next=company_claim_index or person_claim_index))
-                body.append(_image_drawing(rid, alt, data, keep_next=industry_document))
+                body.append(_image_drawing(rid, alt, data if industry_document else None))
                 if industry_document:
                     body.append(_paragraph(alt, style='IndustryCaption', keep_lines=True))
             else:
@@ -797,7 +801,11 @@ def markdown_to_docx_bytes(
         docx.writestr("_rels/.rels", ROOT_RELS_XML)
         docx.writestr("word/_rels/document.xml.rels", word_rels)
         docx.writestr("word/document.xml", document_xml)
-        docx.writestr("word/styles.xml", STYLES_XML)
+        styles_xml = STYLES_XML
+        if industry_document:
+            styles_xml = styles_xml.replace('  <w:style w:type="paragraph" w:styleId="Title">',
+                                            f'  {INDUSTRY_CAPTION_STYLE_XML}\n  <w:style w:type="paragraph" w:styleId="Title">', 1)
+        docx.writestr("word/styles.xml", styles_xml)
         if chapter_bookmarks:
             docx.writestr('word/settings.xml', '<?xml version="1.0" encoding="UTF-8"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:updateFields w:val="true"/></w:settings>')
         docx.writestr("word/footer1.xml", _footer_xml(review_draft))

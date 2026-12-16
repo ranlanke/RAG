@@ -31,7 +31,7 @@ def keep_editorial(data):
 def test_compiler_has_small_complete_cards_no_diagnostics_and_preserves_sources():
     p=rich_package(); old=deepcopy(p)
     jobs, d=compile_jobs(p, 2)
-    assert len(jobs)==2 and p==old
+    assert len(jobs)==3 and p==old
     for packet in jobs:
         body=public(job_prompt(packet))
         assert len(body['questions'])<=2 and len(body['cards'])<=8
@@ -43,7 +43,7 @@ def test_compiler_has_small_complete_cards_no_diagnostics_and_preserves_sources(
 
 
 def test_independent_answer_commit_rejects_bad_sibling_and_keeps_valid_finding():
-    packet=compile_jobs(rich_package(), 2)[0][0]
+    packet=next(job for job in compile_jobs(rich_package(), 2)[0] if len(job['questions']) == 2)
     first, second=packet['questions']
     good=answer(first['id'], first['allowed_refs'][0])
     bad=answer(second['id'], 'F999')
@@ -55,7 +55,7 @@ def test_independent_answer_commit_rejects_bad_sibling_and_keeps_valid_finding()
 
 
 def test_reference_in_another_question_is_not_authorized_by_shared_packet():
-    packet=compile_jobs(rich_package(), 2)[0][0]
+    packet=next(job for job in compile_jobs(rich_package(), 2)[0] if len(job['questions']) == 2)
     first, second=packet['questions']
     foreign=next(ref for ref in second['allowed_refs'] if ref not in first['allowed_refs'])
     valid,rejected,_=parse_answers(json.dumps({'answers':[answer(first['id'],foreign)]}),packet)
@@ -124,12 +124,13 @@ def test_selection_failure_falls_back_and_one_writer_timeout_preserves_other_ans
             raise IndustryModelOutputError('model_request_timeout')
         if '质量编辑' in role:
             return keep_editorial(public(prompt))
-        body=public(prompt); q=body['questions'][0]
-        return json.dumps({'answers':[answer(q['id'],q['allowed_refs'][0])]})
+        questions=public(prompt)['questions']
+        return json.dumps({'answers':[answer(q['id'],q['allowed_refs'][0]) for q in questions]})
     r=generate_questions(rich_package(),2,'产业链',invoke,lambda *a,**k:None,None)
-    assert len(calls)==4 and r['attempts']==2 and len(r['analyses'])==1
-    assert sum('质量编辑' in role for role in calls)==1
-    assert r['diagnostic']['editorial']['calls']==1
+    assert len(calls)==6 and r['attempts']==3 and len(r['analyses'])==3
+    assert sum('质量编辑' in role for role in calls)==2
+    assert r['diagnostic']['requests'][0]['status']=='failed'
+    assert all(item['editorial']['calls']==1 for item in r['diagnostic']['requests'][1:])
     assert r['diagnostic']['evidence_selection']['status']=='fallback_rule_selection'
     assert r['diagnostic']['partial_failure'] and remaining_request_timeout() is None
 

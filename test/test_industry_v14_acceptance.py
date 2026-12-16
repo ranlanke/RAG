@@ -116,16 +116,27 @@ def test_question_selection_adds_a_real_duty_even_when_model_picks_only_purpose(
 
 
 def test_same_regulation_approval_and_publication_entries_are_one_version():
-    texts=['2026年4月10日公布《机器人服务办法》，自2026年7月15日起施行。',
-           '《机器人服务办法》已经2026年2月2日会议审议通过，现予公布，自2026年7月15日起施行。',
-           '2027年4月10日公布《机器人服务办法》，自2027年7月15日起施行。']
-    fs=[attach_contract(card(t,module='政策与监管',source_title='机器人服务办法',source_url='https://www.cac.gov.cn/robot',evidence_id=f'E-{i+1:012X}'),SCOPE) for i,t in enumerate(texts)]
-    chosen=complete_plan({'facts':fs},5,[f['evidence_id'] for f in fs])
-    assert len(chosen)==2 and fs[2]['evidence_id'] in chosen
-    interpretation=attach_contract(card('2026年4月10日公布《机器人服务办法》，将自今年7月15日起施行。',
-        module='政策与监管',source_title='机器人服务办法解读',source_url='https://www.cac.gov.cn/robot',
-        published_date='2026-06-03',evidence_id='E-000000000004'),SCOPE)
-    assert len(complete_plan({'facts':fs+[interpretation]},5,[f['evidence_id'] for f in fs]+[interpretation['evidence_id']]))==2
+    from industry_visuals import _policy_timeline
+
+    texts = [
+        '2026年4月10日公布《机器人服务办法》，自2026年7月15日起施行。',
+        '《机器人服务办法》已经2026年2月2日会议审议通过，现予公布，自2026年7月15日起施行。',
+        '2027年4月10日公布《机器人服务办法》，自2027年7月15日起施行。',
+    ]
+    dates = ['2026-04-10', '2026-04-10', '2027-04-10']
+    fs = [attach_contract(card(t + '第三条 机器人服务提供者应当建立安全管理制度。',
+            module='政策与监管', source_title='机器人服务办法', source_url='https://www.cac.gov.cn/robot',
+            published_date=date, evidence_id=f'E-{i+1:012X}'), SCOPE)
+          for i, (t, date) in enumerate(zip(texts, dates))]
+    interpretation = attach_contract(card('2026年4月10日公布《机器人服务办法》，将自今年7月15日起施行。',
+        module='政策与监管', source_title='机器人服务办法解读', source_url='https://www.cac.gov.cn/robot',
+        published_date='2026-06-03', evidence_id='E-000000000004'), SCOPE)
+    events = _policy_timeline([*fs, interpretation])
+    assert [(date, f['evidence_id']) for date, _, f in events] == [
+        ('2026-04-10', fs[0]['evidence_id']), ('2027-04-10', fs[2]['evidence_id'])
+    ]
+    cards = [*fs, interpretation]
+    assert not complete_plan({'facts': cards}, 5, [f['evidence_id'] for f in cards])
 
 
 def test_author_timestamp_and_unmeasured_precision_claims_cannot_enter_summary():

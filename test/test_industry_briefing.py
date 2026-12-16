@@ -54,7 +54,8 @@ def setup_claim():
 def test_synthesis_can_state_a_bounded_positive_judgment_without_inventing_a_score():
     f, package, plan, report = setup_claim()
     result, _ = finalize_synthesis(report, {'facts': [f]}, {}, [], SCOPE, {14: plan})
-    assert result.count(TEXT) == 2  # Whole conclusion in body and summary.
+    assert result.count(TEXT) == 1  # The complete judgment belongs to the synthesis chapter.
+    assert '已核实的阶段性判断及其证据见第14章' in result
     assert result.index('阶段性综合结论') < result.index('### 风险评估状态')
     assert '模型风险总分' not in result and not risk_state_issues(result, {}, SCOPE)
     assert current_conclusions(result, {'facts': [f]}, {14: plan}, SCOPE)[0]['entailment_status'] == 'not_evaluated'
@@ -125,7 +126,8 @@ def test_synthesis_failure_reuses_a_current_chapter_judgment_and_makes_only_one_
     IndustryReportAgent()._write_synthesis(project, {'facts': [f]}, packages, sections, SCOPE, invoke, lambda *a, **k: None, None)
     assert calls == ['行业阶段性综合 Agent']
     assert project.industry_statement_plans[14]['analysis_method'] == 'chapter_analysis_reuse'
-    assert TEXT in sections[14]
+    assert TEXT in sections[7] and TEXT not in sections[14]
+    assert '沿用的单章判断见第7章' in sections[14]
     previous['support_review'] = {'status': 'unsupported'}
     assert not reuse_chapter_judgments({7: {'analysis_claims': [previous]}}, package)
 

@@ -82,15 +82,17 @@ def test_negated_failed_or_planned_payment_is_not_an_observed_result(text):
 def test_evaluation_uses_actual_payment_and_specific_duty_instead_of_first_generic_card():
     future = checked('在未来，机器人收费服务的竞争优势，在于满足用户个性化需求。')
     general = checked('机器人服务采用订阅制和按量计费模式。', 'E-000000000002')
-    actual = checked('机器人服务已从免费转付费，面向订阅用户提供持续更新。', 'E-000000000003')
+    qualitative = checked('机器人服务已从免费转付费，面向订阅用户提供持续更新。', 'E-000000000006')
+    actual = checked('2024年中国机器人服务行业的实际收费收入为36亿元。',
+                     'E-000000000003', metric='实际收费收入', value='36', unit='亿元')
     duty = checked('第三条 机器人服务提供者应当制定数据标注规则。', 'E-000000000004',
                    '政策与监管', source_title='机器人服务条例', source_url='https://www.gov.cn/robot')
     purpose = checked('第一条 为了促进机器人产业发展，制定本条例。', 'E-000000000005',
                       '政策与监管', source_title='机器人服务条例', source_url='https://www.gov.cn/robot')
-    payload = {'facts':[future,general,actual,purpose,duty]}; original = deepcopy(payload)
+    payload = {'facts':[future,general,qualitative,actual,purpose,duty]}; original = deepcopy(payload)
     body = evaluation_inputs(payload)
     assert actual['evidence_id'] in body and duty['evidence_id'] in body
-    assert all(f['evidence_id'] not in body for f in [future,general,purpose])
+    assert all(f['evidence_id'] not in body for f in [future,general,qualitative,purpose])
     assert payload == original
 
 
@@ -108,8 +110,8 @@ def test_an_earlier_negative_observation_does_not_hide_a_new_payment_result():
 
 def test_technical_evaluation_prefers_test_conditions_to_a_breakthrough_headline():
     headline = checked('机器人技术路线取得重要突破，引领行业升级。', module='技术路线对比')
-    measured = checked('机器人采用统一硬件进行测试，测试条件限定为相同模型和量化精度。',
-                       'E-000000000002', module='技术路线对比')
+    measured = checked('2024年中国机器人采用统一硬件进行测试，统一负载下响应延迟为20毫秒。',
+                       'E-000000000002', module='技术路线对比', metric='响应延迟', value='20', unit='毫秒')
     assert headline['fact_contract']['report_admitted']
     body = evaluation_inputs({'facts':[headline,measured]})
     assert measured['evidence_id'] in body and headline['evidence_id'] not in body
@@ -130,7 +132,9 @@ def test_business_coverage_does_not_present_background_ids_as_payment_evidence()
 
 
 def test_evaluation_retains_source_date_without_rebasing_current_wording_to_report_cutoff():
-    fact = checked('目前机器人服务已开始收费，客户按实际使用量支付费用。', published_date='2023-10-09')
+    fact = checked('目前，第三条规定机器人服务提供者应当制定数据标注规则。',
+                   module='政策与监管', source_title='机器人服务条例',
+                   source_url='https://www.gov.cn/robot', published_date='2023-10-09')
     payload = {'facts':[fact], 'industry_scope':{**SCOPE,'as_of_date':'2026-10-21'}}
     original = deepcopy(payload)
     body = evaluation_inputs(payload)

@@ -102,7 +102,8 @@ def test_policy_promotion_purpose_can_supply_local_policy_context_but_not_busine
     f,body=fact(quote,module='政策与监管',source_title='某市机器人产业促进条例',source_type='government',source_url='https://city.gov.cn/policy')
     f=attach_contract(f,SCOPE,body)
     rows={q['question']:q for q in chapter_coverage({'facts':[f]},3,[EID])}
-    assert EID in rows['国家规划与地方支持']['evidence_ids']
+    assert EID in rows['适用政策原文']['evidence_ids']
+    assert EID not in rows['国家规划与地方支持']['evidence_ids']
     assert EID not in rows['实际执行材料']['evidence_ids']
     assert f['fact_contract']['risk_admitted'] is False
 
@@ -192,7 +193,8 @@ def test_synthesis_reserves_complete_existing_judgment_under_the_actual_writer_b
     # Full internal archive titles are not sent to the writer. Charge the
     # complete actual prompt while keeping every source and premise in audit.
     from industry_fact_contracts import plan_prompt
-    assert len(plan_prompt(chosen,14))<=14000 and len(chosen['facts'])<=8
+    from industry_briefing import SYNTHESIS_CARD_LIMIT
+    assert len(plan_prompt(chosen,14))<=18000 and len(chosen['facts'])<=SYNTHESIS_CARD_LIMIT
     assert '背景标题'*20 not in plan_prompt(chosen,14)
     assert {EID,b['evidence_id']}<={f['evidence_id'] for f in chosen['facts']}
     assert reuse_chapter_judgments(plans,chosen)[0]['text']==text
@@ -208,5 +210,6 @@ def test_synthesis_reserves_complete_existing_judgment_under_the_actual_writer_b
     assert p['error_type']=='TimeoutError' and p['analysis_claims'][0]['reused_from_chapter']==7
     report='## 1. 摘要\n\n原摘要。\n\n'+'\n\n'.join(sections.values())+'\n\n## 16. 后续研究点\n待复核。'
     result,_=finalize_synthesis(report,{'facts':[market,a,b]},{},[],SCOPE,project.industry_statement_plans)
-    assert result.count(text)>=2 and '阶段性综合结论' in result
+    assert result.count(text) == 1
+    assert '第7章' in result.split('## 14.', 1)[1].split('## 15.', 1)[0]
     assert a['provenance']['locator']['quote'] in a['evidence_quote']

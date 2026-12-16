@@ -82,8 +82,10 @@ def test_writer_prioritizes_focus_without_dropping_other_questions_or_cards():
     jobs, diagnostic = compile_jobs(package, 2, question_order=['Q1','Q2','Q3','Q4'])
     assert [q['id'] for job in jobs for q in job['questions']] == ['Q2','Q3','Q4','Q1']
     assert package == before
-    assert len(diagnostic['questions']) == 4
+    assert len(diagnostic['questions']) == 5
     assert diagnostic['questions'][0]['research_depth'] == 'basic'
+    assert diagnostic['questions'][-1]['question'] == '产品业务毛利率样本'
+    assert diagnostic['questions'][-1]['status'] == 'material_gap'
 
 
 def test_supplement_query_uses_selected_owner_not_first_related_module():

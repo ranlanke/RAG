@@ -1200,6 +1200,7 @@ def generation_targets(package, index, ids):
 def plan_prompt(package, index):
     from report_agents.industry_template import chapter_template_contract
     from industry_answer_quality import source_identity, statistical_context
+    from industry_grounding import display_source_title
     from industry_reasoning import question_ledger
     from industry_reader import writing_profile, writing_instruction
     profile = writing_profile(package, index)
@@ -1222,6 +1223,7 @@ def plan_prompt(package, index):
     if index == 14:
         by_id = {f['evidence_id']:f for f in package.get('facts',[])}
         for card in cards:
+            card['source_title'] = display_source_title(card['source_title'], limit=72)
             card['identity'] = {
                 k: v[:64] for k, v in source_identity(by_id[card['id']], include_context=False).items()
                 if k != 'document_title'

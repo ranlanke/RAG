@@ -61,7 +61,9 @@ def test_long_complete_analysis_is_guidance_not_whole_answer_failure():
 
 
 def test_source_title_numbers_are_attribution_and_outside_numbers_still_need_evidence():
-    package=rich_package();f=package['facts'][0];f['source_title']='同比下降44%的研究报道'
+    package=rich_package()
+    for fact in package['facts']:
+        fact['source_title']='同比下降44%的研究报道'
     packet=compile_jobs(package,2)[0][0];q=packet['questions'][0];a=answer(q['id'],q['allowed_refs'][0])
     a['analysis']='据《同比下降44%的研究报道》，'+a['analysis']
     assert parse_answers(json.dumps({'answers':[a]}),packet)[0]
@@ -71,7 +73,9 @@ def test_source_title_numbers_are_attribution_and_outside_numbers_still_need_evi
 
 
 def test_verified_abbreviated_title_is_not_a_truncated_source_passage():
-    package=rich_package();package['facts'][0]['source_title']='同口径同比变化与研究方法及数据说明的很长来源报告名称用于标记原始文档'
+    package=rich_package()
+    for fact in package['facts']:
+        fact['source_title']='同口径同比变化与研究方法及数据说明的很长来源报告名称用于标记原始文档' * 3
     packet=compile_jobs(package,2)[0][0];q=packet['questions'][0];a=answer(q['id'],q['allowed_refs'][0])
     a['analysis']=q['allowed_refs'][0]+'说明'+a['analysis']
     valid,errors,_=parse_answers(json.dumps({'answers':[a]}),packet)
@@ -143,12 +147,19 @@ def test_zero_call_later_pass_keeps_specific_rejection_and_valid_sibling():
     package=rich_package();package['facts']=package['facts'][:2]
     agent=IndustryReportAgent();p=SimpleNamespace(industry_question_jobs_enabled=True,industry_statement_plans={},industry_report_degradations=[])
     def invoke(role,prompt,trace):
-        data=json.loads(prompt.split('\n',1)[1]);return json.dumps({'answers':[answer(q['id'],q['allowed_refs'][0]) for q in data['questions']]})
+        from test_industry_question_jobs import keep_editorial
+        if '筛选' in role:
+            return '{"selections":[]}'
+        data, _ = json.JSONDecoder().raw_decode(prompt.split('\n',1)[1])
+        if 'drafts' in data:
+            return keep_editorial(data)
+        return json.dumps({'answers':[answer(q['id'],q['allowed_refs'][0]) for q in data['questions']]})
     agent._write_statement_section(p,package,2,'产业链',invoke,lambda *a,**k:None,None)
     plan=p.industry_statement_plans[2];good=plan['analysis_claims'][0]
     failed=plan['analysis_claims'][1]['question'];plan['analysis_claims']=[good]
     plan['analysis_rejections']=[{'question':failed,'issues':['analysis_unauthorized_number'],
-        'details':[{'code':'wrong_value'}],'original_analysis':{'question':failed,'text':'待修订数字'}}]
+        'details':[{'code':'analysis_unauthorized_number','unauthorized_numbers':['999亿元']}],
+        'original_analysis':{'question':failed,'text':'待修订数字'}}]
     p.industry_recovery_seed=snapshot(p);p.industry_recovery_plan={'round':2,'tasks':[{
         'chapter':2,'question':'各环节价值分配及毛利率','action':'collect_evidence'}]}
     def no_call(*a):raise AssertionError('No applicable new premise; do not request writing')
@@ -156,7 +167,7 @@ def test_zero_call_later_pass_keeps_specific_rejection_and_valid_sibling():
     final=p.industry_statement_plans[2]
     assert final['analysis_claims'][0]['text']==good['text']
     task=next(t for t in recovery_plan({2:final},{2:package})['tasks'] if t['question']==failed)
-    assert task['issue_codes']==['analysis_unauthorized_number'] and 'wrong_value' in task['feedback']
+    assert task['issue_codes']==['analysis_unauthorized_number'] and '999亿元' in task['feedback']
     assert task['revision_draft']['text']=='待修订数字'
 
 

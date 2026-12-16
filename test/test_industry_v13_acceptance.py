@@ -198,13 +198,16 @@ def test_evidence_operations_add_market_comparison_boundary_without_new_growth()
 
 
 def test_event_material_is_deduplicated_without_claiming_a_heat_index():
-    fs = [checked('2025年5月1日发布《机器人服务办法》，自2025年8月1日起施行。', '政策与监管', i,
-                  source_title='机器人服务办法', source_url='https://www.cac.gov.cn/robot') for i in (1, 2)]
-    chosen = complete_plan({'facts': fs}, 5, [f['evidence_id'] for f in fs])
-    assert len(chosen) == 1
-    amended = checked('2026年6月1日发布《机器人服务办法》，自2026年8月1日起施行。', '政策与监管', 3,
-                      source_title='机器人服务办法', source_url='https://www.cac.gov.cn/robot')
-    assert len(complete_plan({'facts': fs+[amended]}, 5, [f['evidence_id'] for f in fs]+[amended['evidence_id']])) == 2
+    launch = '2025年5月1日，测试机器人产业应用大会召开。会上测试科技正式发布《机器人协同平台》。'
+    options = {'publisher': '测试科技', 'source_url': 'https://robot.example/releases'}
+    fs = [checked(launch, '行业热度与事件', i, **options) for i in (1, 2)]
+    amended = checked(launch.replace('2025年5月1日', '2026年6月1日'), '行业热度与事件', 3, **options)
+    policy = checked('2025年5月1日发布《机器人服务办法》，第三条规定服务提供者应当制定安全规则。',
+                     '政策与监管', 4, source_title='机器人服务办法', source_url='https://www.cac.gov.cn/robot')
+    assert len(complete_plan({'facts': fs}, 5, [f['evidence_id'] for f in fs])) == 1
+    cards = [*fs, amended, policy]
+    chosen = complete_plan({'facts': cards}, 5, [f['evidence_id'] for f in cards])
+    assert len(chosen) == 2 and amended['evidence_id'] in chosen and policy['evidence_id'] not in chosen
 
 
 def test_explicit_year_estimate_footnote_survives_contract_compilation():

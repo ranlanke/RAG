@@ -47,7 +47,7 @@ def test_v36_mode_direction_cannot_become_actual_adoption_in_the_summary():
     assert plan['analysis_rejections'][0]['issues']==['synthesis_statement_nature_changed']
     assert plan['synthesis_alignment']['revised_claims']==1
     assert 'pricing_design_not_actual_adoption' in json.dumps(selected['completed_chapter_judgments'])
-    assert '不能绕过当前正文判断重新升级事实' in plan_prompt(selected,14)
+    assert '综合须继承其主体、期间、样本、预测与已发生性质' in plan_prompt(selected,14)
 
 
 def test_bounded_business_implication_is_still_allowed():

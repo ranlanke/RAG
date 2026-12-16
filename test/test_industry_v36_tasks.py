@@ -41,7 +41,7 @@ def test_many_failed_attempts_create_one_current_task_per_question_with_diagnost
     assert rows[0]['issue_codes'] == ['answer_question_mismatch']
     table = verification_task_table(tasks)
     assert table.count('本题只给样本毛利，没有回答实际付费客户。') == 2
-    assert '实际交易与经营披露' in table and '实际回款或付费客户记录' in table
+    assert '原始财务与实际收费披露' in table and '实际回款或付费客户记录' in table
     assert notes == original
 
 

@@ -90,7 +90,8 @@ def run_repair(invoke, *, project=None, originals=None):
 
 
 def response(prompt, *, analysis=None, index=None, fingerprint=None):
-    packet = json.loads(prompt.split('\n', 1)[1]); failed = packet['failed_analyses_not_evidence'][0]
+    packet, _ = json.JSONDecoder().raw_decode(prompt[prompt.index('\n{') + 1:])
+    failed = packet['failed_analyses_not_evidence'][0]
     assert all('failed_analysis' not in card for card in packet['cards'].values())
     analysis = analysis or claim()
     analysis = {**analysis, 'claim_kind': 'conditional',

@@ -164,7 +164,7 @@ def test_front_notice_groups_chapters_and_preserves_full_reason_data():
                 {'code':'evidence_gate_failed','message':'原始闸门错误'}]
     original = deepcopy(reasons)
     text = review_reason_summary(reasons)
-    assert '第2、3、7章' in text and text.count('分析结论待语义复核') == 1
+    assert '第2、3、7章' in text and text.count('尚需逐章验收') == 1
     assert '竞争格局与集中度风险' in text and '另有1项' in text
     assert len(text) < 200 and reasons == original
 

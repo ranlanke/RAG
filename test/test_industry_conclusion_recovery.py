@@ -284,11 +284,14 @@ def test_vague_rejection_gets_one_independent_review_without_becoming_auto_suppo
     import industry_reasoning as reasoning
     import industry_research_stages as stages
     from report_agents.industry_report_agent import IndustryReportAgent
+    from test_industry_question_jobs import keep_editorial
     agent=IndustryReportAgent();package=rich_package()
     p=SimpleNamespace(industry_question_jobs_enabled=True,industry_statement_plans={},industry_report_degradations=[])
     def write(role,prompt,trace):
         if '筛选' in role:return '{"selections":[]}'
-        data=json.loads(prompt.split('\n',1)[1])
+        data, _ = json.JSONDecoder().raw_decode(prompt[prompt.index('\n{') + 1:])
+        if 'drafts' in data:
+            return keep_editorial(data)
         return json.dumps({'answers':[answer(q['id'],q['allowed_refs'][0]) for q in data['questions']]})
     section=agent._write_statement_section(p,package,2,'产业链',write,lambda *a,**k:None,None)
     p.industry_section_packages={2:json.dumps(package)}
