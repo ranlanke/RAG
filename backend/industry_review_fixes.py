@@ -187,17 +187,6 @@ def diverse_market_ids(order, eligible, cards):
     return list(dict.fromkeys(first+order))
 
 
-def compact_source_rows(source, entries):
-    """Group a source while explicitly pairing every locator with its E-ID."""
-    rows=[]
-    for i in range(0,len(entries),4):
-        chunk=entries[i:i+4]
-        evidence='<br>'.join(e for e,_ in chunk)
-        locations='<br>'.join(e.split('<br>',1)[0]+': '+loc for e,loc in chunk)
-        rows.append('| '+evidence+' | '+source+' | '+locations+' |')
-    return rows
-
-
 WRITER_GUIDANCE = '''本题有可比材料时，按同一对象层次、客群、期间与条件逐项比较，并说明差异能支持什么判断。
 已有数字应按来源和定义完整列示，不因不可比较而遗漏同题另一口径；不能把不同定义的正常差异当成数据冲突。
 保留条件性机制推理并说明它是研究推论及所需前提；不要把每个业务含义都要求原文逐字陈述，也不要把假设当实际结果。

@@ -1858,39 +1858,45 @@ def append_evidence_index(report: str, payload: dict, outline: list, packages: d
     for eid, record in indexed.items():
         fact = record['fact']
         locator = ((fact.get('provenance') or {}).get('locator') or {})
-        numeric_context = fact.get('numeric_context') or {}
-        weekly_cohort = numeric_context.get('hkex_cohort_weekly_observation')
-        derived_cohort = numeric_context.get('hkex_fixed_cohort_price_summary') and numeric_context.get('value_nature') == 'derived'
-        location_label = '复算摘录位置' if derived_cohort else '原文位置'
-        location = (f'{location_label}：{locator.get("start")}–{locator.get("end")}'
-                    if locator.get('status') == 'verified' else '原文定位待核验')
-        version = str(locator.get('body_version_id') or ('sha256:'+locator['body_sha256'] if locator.get('body_sha256') else '正文版本待核验'))
-        publication = cell(fact.get('published_date') or fact.get('date') or fact.get('fact_date') or '日期待核验')
         from industry_grounding import display_source_title, source_markdown_link
-        source = cell(display_source_title(fact.get('source_display_title') or fact.get('source_title'))) + '<br>' + record['url'] + '<br>发布：' + publication + '<br>' + location + ' / ' + version
-        chapters = '、'.join(str(n) for n in sorted(record['chapters']))
-        from industry_assertions import reader_evidence_excerpt
-        from urllib.parse import urlsplit
-        excerpt = reader_evidence_excerpt(fact)
+        title = fact.get('source_display_title') or fact.get('source_title')
+        publication = cell(fact.get('published_date') or fact.get('date') or fact.get('fact_date') or '日期待核验')
+        numeric_context = fact.get('numeric_context') or {}
         if compact:
             support_chapters = record['chapters'] - {16}
             if not support_chapters:
-                continue  # Candidate titles/links/locators already live in task references.
-            source = source_markdown_link(fact.get('source_display_title') or fact.get('source_title'), record['url']) + '<br>发布：' + publication
-            if weekly_cohort:
-                from industry_grounding import HKEX_18C_FRIDAY_SERIES_LINKS
-                source += '<br>港交所收市日报：' + '、'.join(
-                    f'[{day[5:]}]({url})' for day, url in HKEX_18C_FRIDAY_SERIES_LINKS.items())
-            body_hash = str(locator.get('body_sha256') or '')
-            chapters = '、'.join(map(str, sorted(support_chapters)))
-            group = (record['url'], source, body_hash)
-            compact_groups.setdefault(group, []).append((f'{eid}<br>第{chapters}章', location))
+                continue  # Candidate references live with the verification tasks.
+            group = compact_groups.setdefault(record['url'], {
+                'title': title, 'publication': publication, 'ids': [], 'chapters': set(), 'weekly': False,
+            })
+            if group['publication'] == '日期待核验' and publication != '日期待核验':
+                group.update(title=title, publication=publication)
+            group['ids'].append(eid)
+            group['chapters'].update(support_chapters)
+            group['weekly'] |= bool(numeric_context.get('hkex_cohort_weekly_observation'))
         else:
+            derived_cohort = numeric_context.get('hkex_fixed_cohort_price_summary') and numeric_context.get('value_nature') == 'derived'
+            location_label = '复算摘录位置' if derived_cohort else '原文位置'
+            location = (f'{location_label}：{locator.get("start")}–{locator.get("end")}'
+                        if locator.get('status') == 'verified' else '原文定位待核验')
+            version = str(locator.get('body_version_id') or ('sha256:'+locator['body_sha256'] if locator.get('body_sha256') else '正文版本待核验'))
+            source = cell(display_source_title(title)) + '<br>' + record['url'] + '<br>发布：' + publication + '<br>' + location + ' / ' + version
+            chapters = '、'.join(str(n) for n in sorted(record['chapters']))
+            from industry_assertions import reader_evidence_excerpt
+            from urllib.parse import urlsplit
+            excerpt = reader_evidence_excerpt(fact)
             rows.append(f'| {eid}（第{chapters}章） | {source} | {cell(excerpt or "完整原文见定位；本摘录不足以单独形成判断，待核验。")} | {cell(fact.get("publisher") or fact.get("provider") or urlsplit(record["url"]).hostname or fact.get("source_type") or "保存来源正文")} / {cell(fact.get("source_grade"))} |')
-    from industry_review_fixes import compact_source_rows
-    for (_, source, body_hash), entries in compact_groups.items():
-        label = source + '<br>快照指纹前缀：' + (body_hash[:12] or '待核验')
-        rows.extend(compact_source_rows(label, entries))
+    if compact_groups:
+        from industry_grounding import HKEX_18C_FRIDAY_SERIES_LINKS, display_source_title, source_markdown_link
+        for url, group in compact_groups.items():
+            source = source_markdown_link(display_source_title(group['title'], limit=52), url)
+            if group['publication'] != '日期待核验':
+                source += ' · ' + group['publication']
+            if group['weekly']:
+                source += '<br>港交所收市日报：' + '、'.join(
+                    f'[{day[5:]}]({daily_url})' for day, daily_url in HKEX_18C_FRIDAY_SERIES_LINKS.items())
+            chapters = '、'.join(map(str, sorted(group['chapters'])))
+            rows.append(f'| {source} | {" ".join(group["ids"])} | {chapters} |')
     lines = ['## 15. 信息来源（自动生成审计索引）', '',
              '本索引列出章节正文实际引用且属于对应证据包的事实编号；同一来源的不同事实可支持多个章节。', '',
              '第16章的候选原文链接用于安排核验，不表示其已支持风险评分或事实结论。', '',
@@ -1899,9 +1905,9 @@ def append_evidence_index(report: str, payload: dict, outline: list, packages: d
              f'> 已纳入章节证据包的唯一来源：{len(referenced)} / 清洗事实库可追溯来源：{len(total_sources)}。', '']
     if compact:
         lines = ['## 15. 信息来源（自动生成审计索引）', '',
-                 '陈述见对应章节，本节保留可点击原文及定位，不重复正文。完整正文快照、SHA256和定位记录保存在该报告关联的清洗事实库与结论证据台账。指纹前缀只用于识别，不能替代完整哈希核验。', '',
-                 '本节仅列第1至14章实际引用；第16章候选的标题、链接和位置见任务材料索引，不能据候选作评分或事实结论。', '',
-                 '| 证据编号及支持章节 | 原始来源与发布日期 | 定位识别 |', '| --- | --- | --- |', *rows, '',
+                 '点击来源可查看原文。逐条原文位置和存档指纹见本报告的清洗事实库及结论证据台账。', '',
+                 '第16章待核验的候选资料见任务材料索引。', '',
+                 '| 原始来源与发布日期 | 证据编号 | 章节 |', '| --- | --- | --- |', *rows, '',
                  f'> 正文及核验任务实际引用来源：{len(referenced)}；来源数量不等于研究独立性。', '']
     if not rows:
         lines.insert(3, '本次未形成可引用来源，报告需复核并补充研究。')

@@ -350,11 +350,36 @@ def risk_status_section(risk, scope, title='综合评估'):
         if question == '市场规模来源口径检查' and set(ids) == comparison_ids:
             continue
         topic = next((name for name, pattern in topics if re.search(pattern, question)), '其他核查项')
-        topic_checks[topic].append(f"- {row['text']} " + ' '.join(f'[{eid}]' for eid in ids))
-    check_groups = [
-        f'#### {name}\n\n' + '\n'.join(lines)
-        for name, lines in topic_checks.items() if lines
-    ]
+        topic_checks[topic].append((question, row['text'], ids))
+    check_groups = []
+    for name, items in topic_checks.items():
+        if not items:
+            continue
+        paragraphs = {}
+        for question, text, ids in items:
+            if name == '收入与成本':
+                label = ('客户回报与续约' if re.search(r'收益核算|续约率', question) else
+                         '收费方式' if re.search(r'收费|计费', question) else
+                         '披露的收入与成本')
+            else:
+                label = ''
+            if not label:
+                # Keep distinct legal rules, transaction samples and their precise scopes.
+                label = question
+            group = paragraphs.setdefault(label, {'text': [], 'ids': []})
+            prefix, separator, observation = text.partition('，')
+            if separator and '续约率' in prefix and group['text'] and group['text'][-1].startswith(prefix + separator):
+                group['text'][-1] = group['text'][-1].rstrip('。') + '，' + observation
+            else:
+                group['text'].append(text)
+            group['ids'].extend(ids)
+        rendered = []
+        for label, group in paragraphs.items():
+            body = ''.join(group['text'])
+            if name == '收入与成本':
+                body = f'**{label}。**' + body
+            rendered.append(body + ' ' + ' '.join(f'[{eid}]' for eid in dict.fromkeys(group['ids'])))
+        check_groups.append(f'#### {name}\n\n' + '\n\n'.join(rendered))
     check_section = '\n### 项目核查重点\n\n' + '\n\n'.join(check_groups) + '\n' if check_groups else ''
     return (f'## 14. {title}\n\n' + status
             + ('总分暂不计算。' if overall is None else f'模型风险'+('初评总分' if pending else '总分')+f'：{overall}（启用维度等权均值）。')

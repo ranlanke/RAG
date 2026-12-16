@@ -193,3 +193,47 @@ def test_reexport_keeps_candidate_priority_but_removes_absent_body_ids(monkeypat
     industry_delivery.finalize_synthesis(body,{'facts':[]},{},notes,SCOPE)
     assert captured[0]['evidence_ids'] == [first,second]
     assert notes == before
+
+
+
+def test_topic_layout_retains_unique_evidence_and_removes_repeated_extract():
+    from industry_reader import structure_report_chapters
+
+    conclusion = '行业定义以自主执行任务为边界。'
+    original = (
+        '## 2. 行业基础\n\n### 研究分析\n\n'
+        + conclusion + ' [E-111111111111]\n\n'
+        '### 关键依据\n\n'
+        '- 重复摘录。 [E-111111111111](https://example.org/definition)\n\n'
+        '- 新披露。 [E-222222222222](https://example.org/second)\n\n'
+        '## 15. 信息来源\n\n- [原文](https://example.org/definition)\n'
+    )
+    plans = {2: {'analysis_claims': [{
+        'text': conclusion,
+        'question': '行业定义、产品及应用',
+        'evidence_ids': ['E-111111111111'],
+    }]}}
+    report = structure_report_chapters(original, plans)
+
+    assert '### 行业定义与适用范围' in report
+    assert '重复摘录' not in report and '### 关键依据' not in report
+    assert '新披露。 [E-222222222222]' in report
+    assert report.endswith(original[original.index('## 15.'):])
+    assert structure_report_chapters(report, plans) == report
+
+
+
+
+def test_verified_commercial_checks_put_their_sources_after_each_topic():
+    from industry_delivery import risk_status_section
+
+    risk = {'verified_risk_checks': [
+        {'question': '按绩效收费样本', 'text': '甲公司在所引样本中按绩效收费。', 'evidence_ids': ['E-111111111111']},
+        {'question': '按结果收费项目样本', 'text': '乙研究另列按结果收费项目。', 'evidence_ids': ['E-222222222222']},
+        {'question': '收益核算障碍', 'text': '所引受访企业认为收益难量化。', 'evidence_ids': ['E-333333333333']},
+    ]}
+    body = risk_status_section(risk, {}).split('#### 收入与成本\n\n', 1)[1]
+
+    assert ('**收费方式。**甲公司在所引样本中按绩效收费。乙研究另列按结果收费项目。 '
+            '[E-111111111111] [E-222222222222]') in body
+    assert '**客户回报与续约。**所引受访企业认为收益难量化。 [E-333333333333]' in body

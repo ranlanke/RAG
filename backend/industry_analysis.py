@@ -185,8 +185,8 @@ def chain_disclosure_answer(question, packet):
                 continue
             proportions = '，'.join(f'{layer}占{composition[layer][1]}%' for layer in layers)
             return {'question_id': question['id'], 'status': 'answered',
-                    'conclusion': f'爱分析对{period}年中国企业智能体市场的基期测算中，{proportions}。',
-                    'analysis': '这四项都以同一机构测算的市场规模为分母，可据此比较机构估算的各环节相对规模。',
+                    'conclusion': f'按爱分析的{period}年测算，中国企业智能体市场中{proportions}。',
+                    'analysis': '四项占比都以爱分析测算的市场规模为分母，反映各环节的相对规模。',
                     'kind': 'observation', 'refs': [composition[layer][0] for layer in layers]}
         return None
     if question['question'] == '产品业务毛利率样本':
@@ -204,8 +204,8 @@ def chain_disclosure_answer(question, packet):
                 previous, current = dates
                 before, after = periods[previous], periods[current]
                 claims.append({'status': 'answered',
-                               'conclusion': f'在所引企业样本中，{company}披露{product}毛利率在{previous}为{before[1]}%，在{current}为{after[1]}%。',
-                               'analysis': '这个样本的两期数字来自同一发行人的同一业务科目，可用于观察该科目的同期变化。',
+                               'conclusion': f'在{company}披露的业务样本中，{product}毛利率从{previous}的{before[1]}%变为{current}的{after[1]}%。',
+                               'analysis': '这个样本的两期数据属于同一公司、同一业务，可以直接对照。',
                                'kind': 'observation', 'refs': [before[0], after[0]]})
                 continue
             period = dates[-1]
@@ -216,9 +216,9 @@ def chain_disclosure_answer(question, packet):
             individual.append(f'{company}披露{period}{product}毛利率为{value}%')
             individual_refs.append(ref)
         if individual:
-            claims.append({'status': 'answered', 'conclusion': '所引企业样本中，' + '；'.join(individual) + '。',
-                           'analysis': ('这些企业样本的产品范围各异，须按各自披露口径解读。' if len(individual)>1
-                                        else '这个样本仅反映该公司所披露的业务和报告期间。'),
+            claims.append({'status': 'answered', 'conclusion': '两项所引企业样本分别为：' + '；'.join(individual) + '。' if len(individual) > 1 else '所引企业样本中，' + individual[0] + '。',
+                           'analysis': ('这两个样本的产品范围不同，不能用这组数字给企业或产业链环节排毛利率。' if len(individual)>1
+                                        else '这一样本只反映该公司披露的业务和期间。'),
                            'kind': 'observation', 'refs': individual_refs})
         if claims:
             return {'question_id': question['id'], 'status': 'answered', 'claims': claims[:3]}
@@ -231,12 +231,12 @@ def chain_disclosure_answer(question, packet):
         if definition and application:
             return {'question_id': question['id'], 'status': 'answered', 'claims': [
                 {'status': 'answered',
-                 'conclusion': '国家层面的实施意见把智能体界定为具备自主感知、记忆、决策、交互与执行能力的智能系统。',
-                 'analysis': '这一定义可用来核对产品是否包含任务执行能力。',
+                 'conclusion': '《智能体规范应用与创新发展实施意见》将智能体定义为具备自主感知、记忆、决策、交互与执行能力的智能系统。',
+                 'analysis': '看一款产品是否符合这一定义，可以先核对它能否执行任务。',
                  'kind': 'observation', 'refs': [definition]},
                 {'status': 'answered',
-                 'conclusion': '在所引服务零售样本中，美团商家运营专家整合了经营数据分析、评价管理与门店装修。',
-                 'analysis': '该应用样本对应商家的日常店铺运营。',
+                 'conclusion': '在美团披露的样本中，商家运营专家把经营数据分析、评价管理和门店装修放在同一工具里。',
+                 'analysis': '这个样本展示的是日常店铺运营场景。',
                  'kind': 'observation', 'refs': [application]},
             ]}
         return None
@@ -256,16 +256,16 @@ def chain_disclosure_answer(question, packet):
         for observed in sources.values():
             if len(observed) == len(functions):
                 return {'question_id': question['id'], 'status': 'answered',
-                        'conclusion': '按爱分析的产业链划分，基础设施提供算力、模型、数据和记忆能力，智能体操作系统承担开发、编排和管理，数字员工在业务场景交付。',
-                        'analysis': '这组功能可用于识别一个项目需要对接的底层能力、编排环节和最终交付场景。',
+                        'conclusion': '爱分析把智能体的主要分工拆为三部分。基础设施提供算力、模型、数据和记忆能力，操作系统负责开发、编排和管理，数字员工面向具体业务场景交付。',
+                        'analysis': '拆解一个项目时，可以沿这三层看底层能力由谁提供、任务怎样编排、结果交付给谁。',
                         'kind': 'observation', 'refs': list(dict.fromkeys(observed.values()))}
         return None
     for ref, fact in rows:
         if (fact.get('publisher') == '经济日报' and re.search(
                 r'不同厂商智能体之间接口、协议不统一.{0,36}制约了规模化协同应用', fact.get('evidence_quote') or '')):
             return {'question_id': question['id'], 'status': 'answered',
-                    'conclusion': '经济日报刊载的监管部门访谈指出，不同厂商的智能体接口和协议不统一，制约跨厂商的规模化协同。',
-                    'analysis': '该约束发生在厂商产品互联时，集成核查可从双方接口和协议的适配记录着手。',
+                    'conclusion': '经济日报报道指出，不同厂商的智能体接口和协议不统一，制约了规模化协同。',
+                    'analysis': '这个瓶颈主要出现在不同厂商的智能体互联时。',
                     'kind': 'observation', 'refs': [ref]}
     return None
 

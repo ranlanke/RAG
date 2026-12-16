@@ -284,7 +284,7 @@ def review_prompt(packet):
         '"answer_quality":"answered|scope_only","answer_quality_reason":"回答了什么，或还缺少什么实际判断",'
         '"supported_fragments":[{"text":"仅partial时可保留的原稿完整句子。","evidence_ids":["E-..."]}],'
         '"quotes":[{"evidence_id":"E-...","quote":"逐字复制对应statement的12至120个字符"}]}]}。'
-        '简明引用规则：每种复核状态都使用同一引用格式。引用whole_quote_allowed=true的卡片时，quote只填 ENTIRE_STATEMENT。'
+        '原文定位：whole_quote_allowed=true时直接填 ENTIRE_STATEMENT。数字型卡片也用本规则，勿把结论中的公司名、期间或数值拼进quote。'
         '它代表引用对应卡片整段statement，程序会逐字保留卡片陈述。'
         '其他卡片从statement复制连续的12至120个字符，保留关键分句和相邻必要文字。每个证据编号在同一项复核中只列一条引文。'
         '依据必须保留否定和条件，不能省略限制来改变原意；supported需覆盖该判断引用的全部编号。'

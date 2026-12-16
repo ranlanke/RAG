@@ -240,7 +240,8 @@ def _table(
         ['证据编号','支持章节','来源与关键摘要','台账定位'],
         ['证据编号','支持章节','来源标题','台账定位']]
     compact_caption_source=company and rows[0]==['证据编号','支持章节','来源标题','台账定位']
-    cell_vertical_margin='40' if compact_caption_source else '90'
+    industry_index = industry and rows[0] == ['原始来源与发布日期', '证据编号', '章节']
+    cell_vertical_margin = '40' if compact_caption_source or industry_index else '90'
     industry_source = not company and rows[0] == ['证据编号及支持章节', '原始来源与发布日期', '定位识别']
     widths=[col_width]*width
     if not company and not person:
@@ -262,6 +263,8 @@ def _table(
         elif industry and headers in (['事件或指标', '材料列示', '来源编号'],
                                       ['筛选维度', '已披露的业务信号', '来源编号']):
             weights = [18, 55, 27]
+        elif industry_index:
+            weights = [47, 41, 12]
         elif industry_source:
             weights = [26, 44, 30]
         elif width == 3 and any('定位' in h for h in headers):
@@ -337,7 +340,7 @@ def _table(
             bookmark = (evidence_bookmarks or {}).get(evidence_id) if ridx > 0 and cidx == 0 else None
             xml.append(
                 f"<w:tc><w:tcPr><w:tcW w:w=\"{widths[cidx]}\" w:type=\"dxa\"/>{shade}{v_align}</w:tcPr>"
-                f"{_paragraph(cell, style='CompanySource' if compact_caption_source else 'CompanyTable' if company else 'PersonTable' if person else 'TableText', hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, bookmark=bookmark, suppress_evidence_links=bool(bookmark), compact_url_labels=bool(compact_source and ridx>0 and cidx==3 or person and ridx>0 and rows[0][cidx]=='原始定位'), monospace_evidence_ids=bool(industry_source and ridx>0), bold=ridx == 0, keep_next=bool(industry and ridx==0))}</w:tc>"
+                f"{_paragraph(cell, style='CompanySource' if compact_caption_source else 'CompanyTable' if company else 'PersonTable' if person else 'TableText', hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks, bookmark=bookmark, suppress_evidence_links=bool(bookmark), compact_url_labels=bool(compact_source and ridx>0 and cidx==3 or person and ridx>0 and rows[0][cidx]=='原始定位'), monospace_evidence_ids=bool(ridx > 0 and (industry_source or industry_index and cidx == 1)), bold=ridx == 0, keep_next=bool(industry and ridx==0))}</w:tc>"
             )
         xml.append("</w:tr>")
     xml.append("</w:tbl>")
@@ -590,6 +593,58 @@ def _footer_xml(review_draft: bool) -> str:
     return FOOTER_XML.replace("自动生成初稿，需人工复核", "证据可追溯桌面研究交付版")
 
 
+def industry_reference_numbers(markdown: str) -> dict[str, int]:
+    """Number references in first-use order for the Word report and its index."""
+    before = re.split(r"(?m)^## 15\.", markdown, maxsplit=1)[0]
+    return {eid: number for number, eid in enumerate(
+        dict.fromkeys(re.findall(r"\[(E-[A-F0-9]{12})\]", before)), 1)}
+
+
+def _industry_source_summary(markdown: str) -> str:
+    """Make the Word index brief while keeping source links at their citations."""
+    section = re.search(r"(?ms)^## 15\.[^\n]*\n(.*?)(?=^## |\Z)", markdown)
+    if not section or '| 原始来源与发布日期 | 证据编号 | 章节 |' not in section[1]:
+        return markdown
+
+    sources = []
+    targets = {}
+    for line in section[1].splitlines():
+        if not line.startswith('|'):
+            continue
+        cells = line.strip('|').rsplit('|', 2)
+        if len(cells) != 3:
+            continue
+        link = re.search(r"\[[^\]]+\]\((https?://[^)\s]+)\)", cells[0])
+        ids = re.findall(r"\bE-[A-F0-9]{12}\b", cells[1])
+        chapters = set(re.findall(r"\d+", cells[2]))
+        if link and ids and chapters:
+            sources.append((link[0], chapters))
+            targets.update(dict.fromkeys(ids, link[1]))
+    if not sources or set(re.findall(r'\bE-[A-F0-9]{12}\b', section[1])) - targets.keys():
+        return markdown
+
+    numbers = industry_reference_numbers(markdown)
+
+    def source_link(match):
+        eid = match[1]
+        url = targets.get(eid)
+        return f'[〔{numbers[eid]}〕]({url})' if url else match[0]
+
+    selected = {}
+    for chapter, label in (('3', '政策原文'), ('4', '市场规模'), ('7', '技术评测'), ('12', '企业披露')):
+        for link, chapters in sources:
+            if chapter in chapters:
+                selected.setdefault(link.split('](', 1)[1], label)
+                break
+    examples = ([f'[{label}]({target}' for target, label in selected.items()]
+                if selected else [sources[0][0]])
+    index = ('## 15. 信息来源\n\n'
+             '点击正文中的短号可打开原文。完整索引见同版 Markdown，短号按首次引用顺序编排。\n\n'
+             '代表性原文　' + '　'.join(examples) + '\n\n')
+    before = re.sub(r"\[(E-[A-F0-9]{12})\](?:\(https?://[^)\s]+\))?", source_link, markdown[:section.start()])
+    return before + index + markdown[section.end():]
+
+
 def markdown_to_docx_bytes(
     markdown: str,
     title: str = "桌面研究交付物",
@@ -597,7 +652,10 @@ def markdown_to_docx_bytes(
     outline: list[tuple[str, list[str]]] | None = None,
     document_kind: str = 'report',
     research_subject: str = '',
+    industry_source_summary: bool = False,
 ) -> bytes:
+    if industry_source_summary and document_kind == 'industry_report':
+        markdown = _industry_source_summary(markdown)
     lines = (markdown or "").replace("\r\n", "\n").split("\n")
     industry_document = document_kind.startswith('industry_')
     company_claim_index = bool(re.search(r"(?m)^##\s*13[.、．]\s*信息来源（自动生成审计索引）", markdown or ""))

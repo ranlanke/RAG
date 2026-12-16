@@ -73,7 +73,7 @@ def test_fixed_source_index_grid_cell_widths_and_indents_fit_page_body():
     assert first_cell.find('.//'+W+'br') is not None
 
 
-def test_facts_sharing_a_source_each_keep_their_own_matching_locator_row():
+def test_facts_sharing_a_source_use_one_row_and_keep_their_evidence_ids():
     ids = ['E-ABCDEF123456','E-ABCDEF654321']
     facts = [card('2024年中国机器人市场规模达到120亿元。', evidence_id=eid,
                   source_url=URL,source_title='机器人行业研究<br/> 数据附表') for eid in ids]
@@ -86,12 +86,12 @@ def test_facts_sharing_a_source_each_keep_their_own_matching_locator_row():
     document, relationships = export(markdown)
     table = document.find('.//'+W+'tbl')
     rows = table.findall(W+'tr')[1:]
-    assert len(rows) == 2
-    for i,row in enumerate(rows):
-        cells = [''.join(t.text or '' for t in cell.iter(W+'t')) for cell in row.findall(W+'tc')]
-        assert cells[0] == ids[i]+'第1章'
-        assert '原文位置：'+str(100+i*100)+'–'+str(150+i*100) in cells[2]
-        assert not any(eid in cells[2] for eid in ids)
+    row, = rows
+    cells = [''.join(t.text or '' for t in cell.iter(W+'t')) for cell in row.findall(W+'tc')]
+    assert '机器人行业研究' in cells[0]
+    assert cells[1].split() == ids
+    assert cells[2] == '1'
+    assert '快照指纹前缀' not in markdown and '原文位置：' not in markdown
     assert sum(r.get('Target')==URL for r in relationships) == 1
     assert facts == original
 
@@ -102,3 +102,31 @@ def test_plain_and_linked_multiline_text_use_valid_run_breaks_without_losing_lin
     assert ''.join(t.text or '' for t in paragraph.iter(W+'t')) == '甲乙 点击原文丙'
     assert len(paragraph.findall('.//'+W+'br')) == 2
     assert paragraph.find(W+'br') is None
+
+
+
+
+def test_short_word_index_keeps_direct_links_for_sources_outside_summary():
+    first = 'E-ABCDEF123456'
+    second = 'E-ABCDEF654321'
+    other_url = 'https://research.example/another'
+    report = (
+        f'## 2. 产业链\n\n正文 [{first}] [{second}]\n\n'
+        '## 15. 信息来源（自动生成审计索引）\n\n'
+        '| 原始来源与发布日期 | 证据编号 | 章节 |\n| --- | --- | --- |\n'
+        f'| [代表来源]({URL}) | {first} | 2 |\n'
+        f'| [额外来源]({other_url}) | {second} | 2 |\n\n'
+        '## 16. 后续研究点\n\n保留后续工作。'
+    )
+    blob = markdown_to_docx_bytes(report, document_kind='industry_report', industry_source_summary=True)
+    with ZipFile(io.BytesIO(blob)) as archive:
+        document = ET.fromstring(archive.read('word/document.xml'))
+        relationships = {r.get('Id'): r.get('Target') for r in ET.fromstring(archive.read('word/_rels/document.xml.rels'))}
+    rid = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
+    links = {''.join(t.text or '' for t in node.iter(W+'t')): relationships.get(node.get(rid))
+             for node in document.iter(W+'hyperlink')}
+
+    assert links['〔1〕'] == URL and links['〔2〕'] == other_url
+    assert first not in links and second not in links
+    assert '代表来源' in links and '额外来源' not in links
+    assert '保留后续工作。' in ''.join(document.itertext())

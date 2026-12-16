@@ -8769,6 +8769,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         # Rebuild from current artifacts on both first export and reexport.
         report, tasks = finalize_synthesis(report,payload,risk,degradations,getattr(project,'industry_scope',{}) or {},
                                           getattr(project,'industry_statement_plans',{}))
+        from industry_reader import structure_report_chapters
+        report = structure_report_chapters(report, getattr(project, 'industry_statement_plans', {}) or {})
         project.industry_verification_tasks = tasks
         if payload.get('facts'):
             report = self._append_report_evidence_index(project,report,json.dumps(payload,ensure_ascii=False),emit=emit)
@@ -9652,6 +9654,7 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                     review_draft=bool(artifact_metadata.get("quality_warning") or artifact_metadata.get("requires_human_review")),
                     outline=self._select_report_outline(project) if artifact_type == "desktop_report" else None,
                     document_kind=('industry_proposal' if artifact_type == 'proposal' else 'industry_report') if project.target_type == 'industry' else 'company_report' if project.target_type=='company' and artifact_type=='desktop_report' else 'report',
+                    industry_source_summary=project.target_type == 'industry' and artifact_type == 'desktop_report',
                     **({'research_subject':str((getattr(project,'industry_scope',{}) or {}).get('industry_name') or '')} if project.target_type == 'industry' else {}),
                 )
                 if project.target_type == 'industry':
