@@ -126,7 +126,7 @@ def validate_model_selection(row,doc,target,as_of=''):
     if not original or window_end-window_start!=len(original):return None,'invalid_native_offset'
     if fingerprint([doc['original_sha256'],window_start,window_end,original])!=window.get('native_window_sha256'):
         return None,'native_window_hash_mismatch'
-    quote=original;start=window_start;end=window_end;literal_corrections=[]
+    quote=original;start=window_start;end=window_end;literal_corrections=[];occurrences=[]
     if row.get('quote') is not None:
         proposed=row['quote']
         if not isinstance(proposed,str) or not proposed.strip():return None,'nonliteral_quote'
@@ -145,16 +145,33 @@ def validate_model_selection(row,doc,target,as_of=''):
             positions=[i for i,c in enumerate(original) if not c.isspace()]
             compact=''.join(original[i] for i in positions);needle=''.join(proposed.split())
             position=compact.find(needle)
-            if not needle or position<0 or compact.find(needle,position+1)>=0:return None,'nonliteral_quote'
-            left=positions[position];right=positions[position+len(needle)-1]+1
-            quote=original[left:right];position=left
-            literal_corrections.append({'field':'quote','reason':'unique_native_whitespace_restoration'})
+            if not needle or position<0 or compact.find(needle,position+1)>=0:
+                # A malformed proposed quotation cannot remove an original
+                # passage from research. Admit the HASH-BOUND native window,
+                # never the proposed wording, for subsequent semantic review.
+                original=window['quote'];window_start=window['start'];window_end=window['end']
+                quote=original;position=0
+                literal_corrections.append({'field':'quote','reason':'nonliteral_proposal_native_window_retained',
+                    'proposed':proposed,'accepted_window_id':window['window_id']})
+            else:
+                left=positions[position];right=positions[position+len(needle)-1]+1
+                quote=original[left:right];position=left
+                literal_corrections.append({'field':'quote','reason':'unique_native_whitespace_restoration'})
         else:
             if original.find(proposed,position+1)>=0:
+                offsets=[];at=position
+                while at>=0:
+                    offsets.append(window_start+at);at=original.find(proposed,at+1)
+                occurrences=[{'start':offset,'end':offset+len(proposed)} for offset in offsets]
                 absolute=row.get('quote_start')
-                if type(absolute) is not int or original[absolute-window_start:absolute-window_start+len(proposed)]!=proposed:
-                    return None,'ambiguous_native_quote_offset'
-                position=absolute-window_start
+                if type(absolute) is int and absolute in offsets:position=absolute-window_start
+                else:
+                    # Identical literal text is still evidence. Bind a stable
+                    # citation anchor and retain EVERY occurrence so meaning
+                    # is judged against context, not by an LLM counting chars.
+                    position=offsets[0]-window_start
+                    literal_corrections.append({'field':'quote_start','proposed':absolute,
+                        'accepted':offsets[0],'reason':'repeated_literal_all_native_occurrences_retained'})
             quote=proposed
         start=window_start+position;end=start+len(quote)
     scope=row.get('scope')
@@ -183,5 +200,6 @@ def validate_model_selection(row,doc,target,as_of=''):
         'time_context':time_context,'document_date_proof':doc.get('document_date_proof',{}),
         'context_quote':window.get('context_quote',''),'original_page_context':window.get('original_page_context'),
         'original_offset':start,'original_end':end,
+        'native_quote_occurrences':occurrences,
         'original_sha256':doc['original_sha256'],'selection_corrections':corrections,'model_reading_mode':doc['model_reading_mode'],
         'eligible_for_risk_scoring':False,'boundary':boundary},''

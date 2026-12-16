@@ -726,7 +726,7 @@ class ResearchWorkflow:
         cached = getattr(self, attribute, None)
         if not visual_model and cached is not None and getattr(self,cached_limit_attribute,None)==limit_key:
             return cached
-        api_key = os.getenv("ARK_API_KEY")
+        api_key = (os.getenv("COMPANY_RELAY_API_KEY") if isolated else None) or os.getenv("ARK_API_KEY")
         model_name = os.getenv("MODEL")
         base_url = os.getenv("BASE_URL")
         if not api_key or not model_name:
@@ -3084,7 +3084,7 @@ class ResearchWorkflow:
                     raise WorkflowPaused("任务已暂停")
                 try:
                     result_index, result_item, results, error = future.result()
-                except WorkflowPaused:
+                except (WorkflowPaused, CompanyFlowLimit):
                     raise
                 except Exception as exc:
                     result_index, result_item, results, error = index, query_item, [], type(exc).__name__
@@ -4743,7 +4743,7 @@ class ResearchWorkflow:
             # This records the request's intended chapters, not acceptance of
             # a platform assertion. Existing subject/original gates still apply.
             provider_family='qcc' if provider.startswith('qcc') else provider
-            matches=[r for r in getattr(project,'company_research_requirements',[]) if any(
+            matches=[r for r in (getattr(project,'company_research_requirements',None) or []) if any(
                 route['provider']==provider_family and route['tool']==metadata.get('tool') and
                 route['arguments'].get('aspect','')==metadata.get('aspect','')
                 for route in r.get('routes',[]))]
@@ -4797,6 +4797,7 @@ class ResearchWorkflow:
         target = (intake.get("structured_target") or intake.get("target_name") or project.target_name or project.title or "").strip()
         if not target:
             return 0
+        from company_flow_state import CompanyFlowLimit
         added = 0
         company = self._standardize_target_type(project, intake, target) == "company"
         official = self._requested_company_credit_code(intake)
@@ -4818,6 +4819,8 @@ class ResearchWorkflow:
         for collector in collectors:
             try:
                 added += collector(db, project, target, intake, emit=emit)
+            except CompanyFlowLimit:
+                raise
             except Exception as exc:
                 _emit(emit, "structured_data", "structured_data_agent", "结构化采集失败", str(exc), status="warning")
         if company:
@@ -5487,7 +5490,7 @@ class ResearchWorkflow:
             if WebSearchProvider.is_configured(name)
         ]
         active_provider = os.getenv("WEB_SEARCH_PROVIDER", "").strip().lower()
-        if active_provider in {"tavily", "serper", "exa", "serpapi", "brave", "bocha"}:
+        if not intake.get('_company_all_web_engines') and active_provider in {"tavily", "serper", "exa", "serpapi", "brave", "bocha"}:
             configured_providers = [active_provider] if WebSearchProvider.is_configured(active_provider) else []
         _emit(
             emit,
@@ -5799,7 +5802,7 @@ class ResearchWorkflow:
                             if retained_provider_original:
                                 item_metadata['company_budget_route']='already_supplied_provider_text'
                                 item_metadata['retained_provider_receipt']={'provider':provider_name,'query':query,'reason':'text_already_supplied_no_new_fetch'}
-                        if not person_mode and host and active_host_count >= active_host_limit and not reserved_primary and not retained_provider_original:
+                        if not person_mode and host and active_host_count >= active_host_limit and not reserved_primary and not retained_provider_original and not callable(intake.get('_company_candidate_selector')):
                             if url and not company_collection:
                                 seen_urls.add(canonical_source_url(url))
                             _emit(
@@ -9584,6 +9587,10 @@ Do not infer controllable impact or low risk from absence of penalties. A single
             graph_key = self._build_relationship_graph_svg(project, cleaned_json, title="核心关系网络图", graph_kind="relationship", emit=emit)
             report = self._insert_relationship_graph(report, graph_key, project.target_type)
 
+        return self._append_platform_visual_evidence(project,report,emit,graph_key=graph_key)
+
+    def _append_platform_visual_evidence(self, project, report, emit=None, *, graph_key=''):
+        assets=[]
         professional_sources = [
             source for source in (project.sources or [])
             if self._is_structured_professional_source(source) and self._structured_source_is_safe(source)
@@ -9623,6 +9630,9 @@ Do not infer controllable impact or low risk from absence of penalties. A single
 
     def _insert_company_governance_graphs(self, report: str, equity_key: str, control_key: str, beneficial_key: str = "") -> str:
         """Keep registry, control and disclosed beneficial interests distinct."""
+        from report_agents.company_research_completeness import graph_block,GRAPH_START,GRAPH_END
+        previous=graph_block(report)
+        if previous:report=report.replace(previous,'')
         report = re.sub(r"(?mi)^!\[[^\]]*(?:股权结构分析示意图|实控人/关联方分析示意图|披露实益持股关系示意图)[^\]]*\]\([^)]+\)\s*$", "", report)
         blocks: list[str] = []
         if not equity_key and not control_key and not beneficial_key:
@@ -9642,7 +9652,7 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 "### 披露实益持股关系示意图", "", f"![披露实益持股关系示意图]({beneficial_key})", "",
                 "> 注：边线仅表示发行人原表披露的实益持股，比例及截至日各自标注；不等于登记持股、个人金钱权益或实际控制。图示最多10条关系，全部原表记录、普通股和ADS口径及脚注限制见本章实益持股表；合计行不作为主体。", "",
             ])
-        block = "\n".join(blocks).rstrip() + "\n\n"
+        block = GRAPH_START+'\n'+"\n".join(blocks).rstrip()+'\n'+GRAPH_END+"\n\n"
         marker = re.search(r"(?m)^### 股东/实控人/关联方关系网图\s*$", report)
         if marker:
             return report[:marker.end()].rstrip() + "\n\n" + block + report[marker.end():].lstrip('\n')

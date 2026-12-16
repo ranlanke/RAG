@@ -394,7 +394,10 @@ class ChapterFlow:
             done={(str(sid),wid) for sid,st in review['source_review'].items() for d in st.get('review_decisions',[])
                 if not d.get('error') for wid in d.get('window_ids',[])}
             review['targeted_reread_windows']=[pair for pair in plan.get('reread_windows',[]) if tuple(pair) in done]
-        review['reading_manifest']=selection['manifest']
+        context_hashes={(str(doc['source_id']),window['window_id']):window.get('native_context_sha256')
+                        for doc in selection['prepared'][0] for window in doc['windows']}
+        review['reading_manifest']=[{**row,'native_context_sha256':context_hashes.get(
+            (str(row['source_id']),row['window_id']))} for row in selection['manifest']]
         review['reading_diagnostic']=selection['diagnostic']
         if self.progressive:
             plan=self.progressive_selections.get(number,{})

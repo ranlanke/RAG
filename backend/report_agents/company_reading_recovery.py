@@ -273,18 +273,23 @@ def repair_selection_records(project,batch,result,invoke,trace=None):
     for index,row in enumerate(proposed):
         _,reason=validate_selection(row,lookup,project.target_name,cutoff)
         if reason:invalid.append({'proposal_index':index,'selection':row,'reason':reason})
-    if not invalid:return result
+    if not invalid:
+        if result.get('pending_selection_repairs') or result.get('selection_repair_error'):
+            result=deepcopy(result);result['pending_selection_repairs']=[];result.pop('selection_repair_error',None)
+        return result
     result=deepcopy(result)
     try:
         with step_budget({}):
             answer=parse(invoke('公司原文引用与主体记录修复',
                 '只修复以下未通过的引用/主体范围/章节记录，其他已有效片段不改写。'
-                '原文、任务ID和窗口ID必须真实，quote必须是所给窗口连续原文；不能猜ID或造引用。'
+                '原文、任务ID和窗口ID必须真实；不能猜ID或造引用。quote可以省略，程序会保留该窗口完整原文。'
+                '若填写quote须为所给窗口连续原文；不要改写原文来通过校验。'
                 '主体名称/简称/集团/第三方按证据判断；不得由品牌或关联企业推定目标单体责任。'
                 'scope只填主体枚举target/group/service_joint/third_party_about_target/industry_context之一；'
                 '期间、单位、表格说明不是scope枚举，原说明可放scope_detail，不能丢弃。'
                 'scope表示来源中陈述的主体归因，不等于财务合并范围；不得仅凭归母或股东表推定集团合并范围。'
-                'quote_start如填写必须是原文中的整数偏移，不能填栏目名称或文字。'
+                'quote_start可以省略，程序按实际原文定位；不要让模型计算字符位置。'
+                '如填写须是原文整数偏移，不能填栏目名称或文字。'
                 'target_scope_requires_entity_clarification时列出来自当前原文的subject_basis，或按真实范围纠正scope。'
                 '被隔离或关联企业的原件不得修成目标直接责任。章节按目录语义规范为2—11。'
                 '若实际没有相关依据，replacement=null且说明撤回原因；不能为通过而补造字段。'

@@ -80,6 +80,8 @@ class CompanyPlatformAudit:
             self.retain_raw(tool,arguments,value[0])
             return value
         except Exception as exc:
+            from company_flow_state import CompanyFlowLimit
+            if isinstance(exc,CompanyFlowLimit):raise
             self._transport_failure(tool, arguments, exc)
             raise
 

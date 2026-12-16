@@ -176,6 +176,9 @@ def chapter_queries(rows, requirements):
 def selected_platform_tools(intake, provider):
     """None preserves historical collection; an empty set requests no tools."""
     from company_chapters import uses_chapter_contract, selected_chapters
+    if '_company_platform_routes' in intake:
+        return {ROUTES[r][1]+(':'+ROUTES[r][3] if ROUTES[r][3] else '')
+                for r in intake['_company_platform_routes'] if r in ROUTES and ROUTES[r][0]==provider}
     if intake.get('target_type') != 'company' or not uses_chapter_contract(intake):
         return None
     return {tool + (':' + aspect if aspect else '')

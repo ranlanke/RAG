@@ -93,8 +93,7 @@ class ReadingIndex:
                 manifest.extend({'source_id':doc['source_id'],'url':doc['source_url'],
                     'window_id':w['window_id'],'start':w['start'],'end':w['end'],
                     'physical_page':w.get('physical_page'),'heading':w.get('heading',''),
-                    'sha256':w['native_window_sha256'],'native_context_sha256':w.get('native_context_sha256'),
-                    'chars':len(w['quote'])} for w in selected)
+                    'sha256':w['native_window_sha256'],'chars':len(w['quote'])} for w in selected)
             state=states[str(doc['source_id'])]
             selected_ids={w['window_id'] for w in selected}
             state.update(candidate_windows=len(all_windows),review_windows=len(selected),
@@ -108,8 +107,7 @@ class ReadingIndex:
             state['state']='pending_full_corpus_review' if selected else 'unread_original'
         sources=[s for s in project.sources or [] if str(s.id) in source_ids]
         return {'prepared':(chosen,states,duplicates),'sources':sources,'manifest':manifest,
-            'input_sha256':fingerprint([VERSION,MODEL_READING_VERSION,number,
-                [{k:v for k,v in row.items() if k!='native_context_sha256'} for row in manifest],
+            'input_sha256':fingerprint([VERSION,MODEL_READING_VERSION,number,manifest,
                 [(str(s.id),source_input_fingerprint(s),fingerprint(source_body(s))) for s in sources]]),
             'diagnostic':{'chapter':number,'reading_rules_version':MODEL_READING_VERSION,'selected_passages':len(manifest),
                 'selected_chars':sum(w['chars'] for w in manifest),

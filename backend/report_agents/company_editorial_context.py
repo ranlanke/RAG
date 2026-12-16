@@ -277,6 +277,12 @@ def make_evidence_context(rows, originals=(), max_full_chars=48000):
     The character budget only controls supplementary prompt context. All selected
     records remain in the normal payload and all originals remain in the task.
     """
+    # Chapter-local records already retain their exact source context. Do not
+    # reattach a 30-48K complete charter to every small writing/review batch.
+    # Full originals remain available in task storage; visible scope stays
+    # explicitly partial and producer/reviewer receive the same packet.
+    if any((r.get('context') or {}).get('chapter_question_owner') for r in rows):
+        max_full_chars=min(max_full_chars,8000)
     available={}
     for source in originals or ():
         get=source.get if isinstance(source,dict) else lambda k,d=None:getattr(source,k,d)
