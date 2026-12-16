@@ -25,7 +25,8 @@ import company_knowledge as kb
 from company_catalog import (AUDIO_FORMATS, VIDEO_FORMATS, CONFIDENTIALITY_LABELS, CompanyAccessRequest,
                              CompanyDocument, CompanyProject, can_manage, can_read, document_store, backfill_company_projects,
                              ensure_company_schema, is_owner, media_kind, serialize, classification_allowed,
-                             normalize_confidentiality, shared_experience, effective_acl, locked_scalar)
+                             normalize_confidentiality, shared_experience, effective_acl, locked_scalar,
+                             legacy_project_key, assign_legacy_project)
 from company_file_operations import (file_lock, operation_id, operation_hash, replay, copy_title,
                                      upload_family, version_title, latest_document_ids)
 from database import SessionLocal
@@ -473,7 +474,12 @@ async def upload(request: Request, file: UploadFile = File(...), project: str = 
             # PostgreSQL serializes uploads from one user so concurrent submissions
             # cannot allocate the same version. Unique indexes are the second guard.
             locked_scalar(db, select(User).where(User.username == user.username))
-            title, previous = upload_family(db, cfg['index_id'], owner, project_id, folder_id, project.strip(), title)
+            archive_id = project_id
+            if not project_id and not root:
+                legacy = db.scalar(select(CompanyProject).where(CompanyProject.index_id == cfg['index_id'],
+                    CompanyProject.owner == owner, CompanyProject.legacy_key == legacy_project_key(cfg['index_id'], owner, project.strip())))
+                archive_id = legacy.id if legacy else ''
+            title, previous = upload_family(db, cfg['index_id'], owner, archive_id, folder_id, project.strip(), title)
             if not project_id and category not in EXPERIENCE_CATEGORIES and department_supplied and not department and not previous:
                 raise HTTPException(422, '请选择所属部门／栏目。')
             duplicate = next((doc for doc in previous if doc.sha256 == digest and doc.state != 'deleted'), None)
@@ -496,12 +502,12 @@ async def upload(request: Request, file: UploadFile = File(...), project: str = 
                 origin = dict(source_id=duplicate.id, source_version=duplicate.version, source_sha256=duplicate.sha256,
                     source_uploaded_by=duplicate.uploaded_by or duplicate.owner, source_created_at=duplicate.created_at.isoformat()+'Z',
                     copied_by=user.username, copied_at=datetime.utcnow().isoformat()+'Z')
-                title = copy_title(db, title, cfg['index_id'], owner, project_id, folder_id, project.strip())
+                title = copy_title(db, title, cfg['index_id'], owner, archive_id, folder_id, project.strip())
                 previous = []
             doc = CompanyDocument(id=uuid.uuid4().hex, index_id=cfg['index_id'], title=title,
                 format=extension.upper(), size=len(payload), sha256=digest, owner=owner,
                 uploaded_by=user.username, uploaded_by_user_id=getattr(user, 'id', None), modified_by=user.username,
-                owner_user_id=owner_id, knowledge_project_id=project_id, folder_id=folder_id, inherits_project=int(bool(project_id)), is_root=int(root), confidentiality=confidentiality,
+                owner_user_id=owner_id, knowledge_project_id=archive_id, folder_id=folder_id, inherits_project=int(bool(project_id)), is_root=int(root), confidentiality=confidentiality,
                 project=project.strip(), industry=industry.strip(), department=department, category=category, review=review,
                 tags=labels, description=description.strip(),
                 visibility=visibility, readers=acl, version=max((row.version for row in previous), default=0) + 1,
@@ -512,6 +518,9 @@ async def upload(request: Request, file: UploadFile = File(...), project: str = 
             try:
                 db.add(doc)
                 db.flush()
+                if not project_id and not root:
+                    assign_legacy_project(db, doc)
+                    db.flush()
                 if os.getenv('H5_WORKBENCH_ENABLED', '').lower() in {'1', 'true'}:
                     from company_h5_models import observe_version
                     observe_version(db, doc, previous)

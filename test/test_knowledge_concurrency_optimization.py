@@ -236,6 +236,10 @@ def test_browsing_and_selected_scope_do_not_repeat_legacy_backfill(setup, monkey
         raise AssertionError('legacy migration is not a request operation')
     monkeypatch.setattr(projects, 'backfill_company_projects', forbidden)
     monkeypatch.setattr(ws, 'backfill_company_projects', forbidden)
+    legacy = upload(setup, project='旧客户端项目', department='market', visibility='restricted', readers='["bob"]').json()
+    assert legacy['knowledge_project_id'] and legacy['visibility'] == 'restricted' and legacy['readers'] == ['bob']
+    version = upload(setup, project='旧客户端项目', department='market', payload=b'Updated legacy evidence').json()
+    assert version['knowledge_project_id'] == legacy['knowledge_project_id'] and version['version'] == 2
     assert setup.client.get('/company-knowledge/projects').status_code == 200
     with setup.db() as db:
         doc = db.get(__import__('company_catalog').CompanyDocument, row['id'])

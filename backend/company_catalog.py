@@ -254,10 +254,38 @@ def ensure_company_schema(engine):
     migrate_confidentiality_levels(engine)
 
 
+def legacy_project_key(index_id, owner, name):
+    import hashlib
+    return hashlib.sha256((index_id + '\0' + owner + '\0' + name).encode()).hexdigest()
+
+
+def assign_legacy_project(db, doc):
+    """Assign one legacy group inside the upload or migration transaction."""
+    import uuid
+    from sqlalchemy import select
+    name = doc.project.strip() or '未归档资料'
+    key = legacy_project_key(doc.index_id, doc.owner, doc.project)
+    project = db.scalar(select(CompanyProject).where(CompanyProject.index_id == doc.index_id,
+        CompanyProject.owner == doc.owner, CompanyProject.legacy_key == key))
+    if not project:
+        base, suffix = name, 1
+        while db.scalar(select(CompanyProject.id).where(CompanyProject.index_id == doc.index_id,
+                CompanyProject.owner == doc.owner, CompanyProject.name == name)):
+            name = base[:180] + '（历史归档' + str(suffix) + '）'
+            suffix += 1
+        project = CompanyProject(id=uuid.uuid4().hex, index_id=doc.index_id, name=name, legacy_key=key,
+            owner=doc.owner, owner_user_id=doc.owner_user_id, industry=doc.industry, department=doc.department,
+            category=doc.category, review=doc.review, tags=[], description='', created_at=doc.created_at, updated_at=doc.updated_at)
+        db.add(project)
+        db.flush()
+    project.created_at = min(project.created_at, doc.created_at)
+    project.updated_at = max(project.updated_at, doc.updated_at)
+    doc.knowledge_project_id = project.id
+    doc.department = project.department
+
+
 def backfill_company_projects(engine):
     """Give legacy named projects stable IDs, preserving every file's original ACL."""
-    import uuid
-    import hashlib
     from sqlalchemy import select
     from sqlalchemy.orm import Session
     from sqlalchemy.exc import IntegrityError
@@ -266,28 +294,10 @@ def backfill_company_projects(engine):
             CompanyDocument.knowledge_project_id == '', CompanyDocument.is_root == 0, CompanyDocument.state != 'deleted')))
         try:
             for doc in rows:
-                name = doc.project.strip() or '未归档资料'
-                key = hashlib.sha256((doc.index_id + '\0' + doc.owner + '\0' + doc.project).encode()).hexdigest()
-                project = db.scalar(select(CompanyProject).where(CompanyProject.index_id == doc.index_id,
-                    CompanyProject.owner == doc.owner, CompanyProject.legacy_key == key))
-                if not project:
-                    base, suffix = name, 1
-                    while db.scalar(select(CompanyProject.id).where(CompanyProject.index_id == doc.index_id,
-                            CompanyProject.owner == doc.owner, CompanyProject.name == name)):
-                        name = base[:180] + '（历史归档' + str(suffix) + '）'
-                        suffix += 1
-                    project = CompanyProject(id=uuid.uuid4().hex, index_id=doc.index_id, name=name, legacy_key=key,
-                        owner=doc.owner, owner_user_id=doc.owner_user_id, industry=doc.industry, department=doc.department,
-                        category=doc.category, review=doc.review, tags=[], description='', created_at=doc.created_at, updated_at=doc.updated_at)
-                    db.add(project)
-                    db.flush()
-                project.created_at = min(project.created_at, doc.created_at)
-                project.updated_at = max(project.updated_at, doc.updated_at)
-                doc.knowledge_project_id = project.id
-                doc.department = project.department
+                assign_legacy_project(db, doc)
             db.commit()
         except IntegrityError:
-            db.rollback()  # Concurrent migration won; the next catalogue read retries.
+            db.rollback()  # Concurrent migration won; a later catalogue sync retries.
 
 
 def document_store():

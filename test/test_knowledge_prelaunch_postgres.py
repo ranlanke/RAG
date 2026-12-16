@@ -1,6 +1,7 @@
 """Opt-in integration against the new, dedicated prelaunch-fix cluster only."""
 import asyncio
 import os
+import threading
 import time
 import uuid
 
@@ -14,7 +15,7 @@ import company_knowledge as kb
 import company_workspace as ws
 import company_projects as projects
 import company_ingestion as ingestion
-from company_catalog import CompanyDocument, CompanyProject, CompanyFolder, CompanyAuditEvent, CompanyAccessRequest, document_store
+from company_catalog import CompanyDocument, CompanyProject, CompanyFolder, CompanyAuditEvent, CompanyAccessRequest, CompanyFileReceipt, document_store
 from company_notes import CompanyNote, CompanyNoteAsset, CompanyNotePublication
 from company_recycle import RecycleItem
 from models import User
@@ -35,11 +36,14 @@ def pg_setup(setup, monkeypatch):
         connection.execute(text('CREATE SCHEMA ' + schema))
     engine = create_engine(value, connect_args={'connect_timeout': 3,
         'options': '-c search_path=' + schema + ' -c statement_timeout=10000'})
-    models = [User, CompanyProject, CompanyFolder, CompanyDocument, CompanyAuditEvent, CompanyAccessRequest,
+    models = [User, CompanyProject, CompanyFolder, CompanyDocument, CompanyAuditEvent, CompanyAccessRequest, CompanyFileReceipt,
               RecycleItem, CompanyNote, CompanyNoteAsset, CompanyNotePublication]
     try:
-        for model in models:
-            model.__table__.create(engine)
+        with engine.begin() as connection:
+            # Setup IO is not part of the request latency/lock timeout contract.
+            connection.exec_driver_sql('SET LOCAL statement_timeout = 0')
+            for model in models:
+                model.__table__.create(connection)
         factory = sessionmaker(engine, expire_on_commit=False)
         for module in (ws, projects, ingestion):
             monkeypatch.setattr(module, 'SessionLocal', factory)
@@ -63,19 +67,33 @@ def test_two_same_project_uploads_never_stall_the_event_loop(pg_setup, monkeypat
         time.sleep(.3)
         return real_write(self, *args)
     monkeypatch.setattr(type(document_store()), 'put_bytes', slow_write)
+    locked, release = threading.Event(), threading.Event()
+    real_record = ws.record
+    def hold_upload(db, user, action, *args, **kwargs):
+        if action == 'document.upload':
+            locked.set()
+            if not release.wait(10):
+                raise TimeoutError('test did not release the upload transaction')
+        return real_record(db, user, action, *args, **kwargs)
+    monkeypatch.setattr(ws, 'record', hold_upload)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=pg_setup.client.app),
                                      base_url='http://test') as client:
             async def upload():
                 return await client.post('/company-knowledge/uploads', data={'project_id': directory['id']},
                                          files={'file': ('concurrent.txt', b'same synthetic content')})
-            first, second = asyncio.create_task(upload()), asyncio.create_task(upload())
-            await asyncio.sleep(.1)
-            started = time.perf_counter()
-            response = await asyncio.wait_for(client.get('/company-knowledge/projects'), 2)
-            assert response.status_code == 200 and time.perf_counter() - started < 2
-            responses = await asyncio.wait_for(asyncio.gather(first, second), 5)
-            assert sorted(response.status_code for response in responses) == [202, 409]
+            first = asyncio.create_task(upload())
+            try:
+                assert await asyncio.to_thread(locked.wait, 5), 'first upload did not acquire its transaction lock'
+                second = asyncio.create_task(upload())
+                started = time.perf_counter()
+                response = await asyncio.wait_for(client.get('/company-knowledge/projects'), 2)
+                assert response.status_code == 200 and time.perf_counter() - started < 2
+                rejected = await asyncio.wait_for(second, 5)
+                assert rejected.status_code == 409
+            finally:
+                release.set()
+            assert (await asyncio.wait_for(first, 5)).status_code == 202
     asyncio.run(run())
     with pg_setup.db() as db:
         docs = list(db.scalars(select(CompanyDocument)))

@@ -1,0 +1,92 @@
+{
+  "before": {
+    "total_seconds": 111.615,
+    "operations": {
+      "<method 'close' of 'sqlite3.Connection' objects>": {
+        "calls": 1,
+        "own_seconds": 0.048
+      },
+      "<method 'commit' of 'sqlite3.Connection' objects>": {
+        "calls": 16,
+        "own_seconds": 7.954
+      },
+      "<method 'create_function' of 'sqlite3.Connection' objects>": {
+        "calls": 2,
+        "own_seconds": 0.0
+      },
+      "<method 'cursor' of 'sqlite3.Connection' objects>": {
+        "calls": 75,
+        "own_seconds": 0.0
+      },
+      "<method 'rollback' of 'sqlite3.Connection' objects>": {
+        "calls": 27,
+        "own_seconds": 0.0
+      },
+      "<method 'close' of 'sqlite3.Cursor' objects>": {
+        "calls": 30,
+        "own_seconds": 0.0
+      },
+      "<method 'executemany' of 'sqlite3.Cursor' objects>": {
+        "calls": 1,
+        "own_seconds": 0.092
+      },
+      "<method 'execute' of 'sqlite3.Cursor' objects>": {
+        "calls": 74,
+        "own_seconds": 95.335
+      },
+      "<method 'fetchall' of 'sqlite3.Cursor' objects>": {
+        "calls": 17,
+        "own_seconds": 0.0
+      },
+      "<method 'fetchone' of 'sqlite3.Cursor' objects>": {
+        "calls": 1,
+        "own_seconds": 0.0
+      }
+    }
+  },
+  "after": {
+    "total_seconds": 8.477,
+    "operations": {
+      "<method 'close' of 'sqlite3.Connection' objects>": {
+        "calls": 1,
+        "own_seconds": 0.0
+      },
+      "<method 'commit' of 'sqlite3.Connection' objects>": {
+        "calls": 6,
+        "own_seconds": 4.592
+      },
+      "<method 'create_function' of 'sqlite3.Connection' objects>": {
+        "calls": 2,
+        "own_seconds": 0.0
+      },
+      "<method 'cursor' of 'sqlite3.Connection' objects>": {
+        "calls": 76,
+        "own_seconds": 0.0
+      },
+      "<method 'rollback' of 'sqlite3.Connection' objects>": {
+        "calls": 17,
+        "own_seconds": 0.0
+      },
+      "<method 'close' of 'sqlite3.Cursor' objects>": {
+        "calls": 31,
+        "own_seconds": 0.0
+      },
+      "<method 'executemany' of 'sqlite3.Cursor' objects>": {
+        "calls": 1,
+        "own_seconds": 0.032
+      },
+      "<method 'execute' of 'sqlite3.Cursor' objects>": {
+        "calls": 75,
+        "own_seconds": 0.231
+      },
+      "<method 'fetchall' of 'sqlite3.Cursor' objects>": {
+        "calls": 17,
+        "own_seconds": 0.0
+      },
+      "<method 'fetchone' of 'sqlite3.Cursor' objects>": {
+        "calls": 1,
+        "own_seconds": 0.0
+      }
+    }
+  }
+}

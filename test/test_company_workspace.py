@@ -32,18 +32,16 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setenv('COMPANY_KNOWLEDGE_LOCAL_STORE', str(tmp_path / 'originals'))
     monkeypatch.setenv('COMPANY_KNOWLEDGE_OBJECT_STORE', 'local')
     engine = create_engine('sqlite:///' + str(tmp_path / 'catalog.db'), connect_args={'check_same_thread': False})
-    CompanyDocument.__table__.create(engine)
-    User.__table__.create(engine)
-    CompanyAccessRequest.__table__.create(engine)
-    CompanyProject.__table__.create(engine)
-    CompanyFolder.__table__.create(engine)
-    CompanyAuditEvent.__table__.create(engine)
     from company_catalog import CompanyFileReceipt
-    CompanyFileReceipt.__table__.create(engine)
     from company_recycle import RecycleItem
-    RecycleItem.__table__.create(engine)
     from company_notes import CompanyNote, CompanyNoteAsset, CompanyNotePublication
-    for model in (CompanyNote, CompanyNoteAsset, CompanyNotePublication):model.__table__.create(engine)
+    # SQLite legacy mode needs an explicit BEGIN to avoid a disk commit per DDL.
+    with engine.begin() as connection:
+        connection.exec_driver_sql('BEGIN')
+        for model in (CompanyDocument, User, CompanyAccessRequest, CompanyProject,
+                      CompanyFolder, CompanyAuditEvent, CompanyFileReceipt, RecycleItem,
+                      CompanyNote, CompanyNoteAsset, CompanyNotePublication):
+            model.__table__.create(connection)
     factory = sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(ws, 'SessionLocal', factory)
     import company_projects
@@ -767,11 +765,18 @@ def test_additive_catalogue_migration_preserves_existing_rows_and_is_repeatable(
         assert doc.title == 'evidence.txt' and doc.tags == [] and doc.description == '' and doc.stale_cloud_id == ''
 
 
-def test_conflicting_project_edit_returns_a_recoverable_error_and_preserves_original(setup):
+@pytest.mark.parametrize('migrated', [True, False])
+def test_conflicting_project_edit_returns_a_recoverable_error_and_preserves_original(setup, migrated):
     first = upload(setup, project='P1').json()
     second = upload(setup, project='P2').json()
+    if not migrated:
+        # Also retain the conflict/rollback check for pre-migration records.
+        with setup.db() as db:
+            for row in (first, second):
+                db.get(CompanyDocument, row['id']).knowledge_project_id = ''
+            db.commit()
     response = setup.client.patch('/company-knowledge/documents/' + second['id'], json={'project':'P1','tags':['应回滚']})
-    assert response.status_code == 409
+    assert response.status_code == (422 if migrated else 409)
     with setup.db() as db:
         doc = db.get(CompanyDocument, second['id'])
         assert doc.project == 'P2' and doc.tags == []

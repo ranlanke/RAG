@@ -19,6 +19,10 @@ def test_embedded_error_classification_does_not_copy_vendor_body(error, status):
 
 
 def test_streamed_http200_limit_emits_429_without_answer_or_retry(setup, monkeypatch):
+    # Isolate answer streaming from the separate non-streaming intent call.
+    async def known_route(cfg, question, context):
+        return {'intent': 'knowledge', 'query': question}
+    monkeypatch.setattr(memory, 'route_question', known_route)
     monkeypatch.setenv('COMPANY_KNOWLEDGE_MODEL', 'glm-5.3-flash')
     monkeypatch.setenv('COMPANY_KNOWLEDGE_BASE_URL', 'https://model.invalid/v1')
     monkeypatch.setenv('COMPANY_KNOWLEDGE_API_KEY', 'private-key')
@@ -38,7 +42,8 @@ def test_streamed_http200_limit_emits_429_without_answer_or_retry(setup, monkeyp
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
     assert response.status_code == 200 and events[-1]['type'] == 'error' and events[-1]['status_code'] == 429
     assert not any(x['type'] in ('answer_delta', 'saved', 'done') for x in events)
-    assert len(calls) == 1 and 'private-key' not in response.text
+    assert len(calls) == 1 and json.loads(calls[0].content)['stream'] is True
+    assert 'private-key' not in response.text
 
 
 def test_non_streamed_memory_call_preserves_http200_rate_limit(monkeypatch):
