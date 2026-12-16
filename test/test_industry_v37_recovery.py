@@ -6,7 +6,7 @@ import pytest
 
 from industry_fact_contracts import chapter_coverage, validate_analyses
 from industry_model_output import IndustryModelOutputError
-from industry_reasoning import completion_criteria, review_prompt, run_support_review
+from industry_reasoning import completion_criteria, review_packet, review_prompt, run_support_review
 from industry_research import delivery_errors
 from industry_research_stages import review_in_groups
 from industry_question_generation import compile_jobs, job_prompt
@@ -171,6 +171,6 @@ def test_technical_scene_premise_gets_slot_without_claiming_test_performance():
 
 def test_prompt_separates_observation_from_mechanism_and_metric_definition():
     prompt=job_prompt({'version':'test','chapter':4,'questions':[{'instruction':'同机构或相同数值不能推出口径一致'}],'cards':[]})
-    reviewed=review_prompt({'claims':[],'cards':{}})
+    reviewed=review_prompt(review_packet([], [])[0])
     assert '同机构或相同数值' in prompt
     assert '相同数值' in reviewed and '转换成本' in reviewed and '可比基准' in reviewed

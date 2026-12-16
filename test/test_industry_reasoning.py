@@ -185,7 +185,7 @@ def test_report_review_retains_source_but_removes_only_rejected_analysis():
     calls = []
     def invoke(role, prompt, trace):
         calls.append(role)
-        packet = json.loads(prompt.split('\n', 1)[1]); submitted = packet['claims'][0]
+        packet, _ = json.JSONDecoder().raw_decode(prompt.split('\n', 1)[1]); submitted = packet['claims'][0]
         return response(packet, [verdict(submitted, f, 'unsupported')])
     sections = {}
     IndustryReportAgent()._review_statement_claims(project, {'facts': [f]}, {2: json.dumps({'facts': [f]})}, sections,

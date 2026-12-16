@@ -19,15 +19,27 @@ def complete_finding(text):
     return bool(re.fullmatch(r'(?:[^。！？\n]+[。！？]){1,3}',shape))
 
 
-def source_identity(fact):
+def statistical_context(fact):
+    from industry_source_document import context_view
+    from industry_source_quality import bound_context
+    document = context_view(fact)
+    applicability = bound_context(fact)
+    return {key: value for key, value in (('source_document_context', document),
+            ('applicability_context', applicability)) if value}
+
+
+def source_identity(fact, *, include_context=True):
     meta = fact.get('source_metadata') or {}
-    return {k: str(v)[:240] for k, v in {
+    identity = {k: str(v)[:240] for k, v in {
         'document_title': fact.get('source_title'),
         'publisher': fact.get('publisher') or meta.get('publisher'),
         'published_date': fact.get('published_date') or meta.get('published_date') or meta.get('published_at'),
         'subject': fact.get('company_name') or fact.get('subject_name') or fact.get('industry_name'),
         'segment': fact.get('segment_name'), 'evidence_scope': fact.get('evidence_scope'),
     }.items() if v}
+    if include_context:
+        identity.update(statistical_context(fact))
+    return identity
 
 
 def without_document_titles(text, facts):
@@ -41,12 +53,20 @@ def without_document_titles(text, facts):
     return text
 
 
+def authorized_numbers(fact):
+    numeric = fact.get('numeric_context') or {}
+    value = numeric.get('value')
+    if (fact.get('numeric_validation') or {}).get('passed') is True and value not in (None, ''):
+        return [f"{value}{numeric.get('unit') or ''}"]
+    return []
+
+
 def writer_card(ref, fact):
     contract = fact['fact_contract']
-    row = {'ref': ref, 'statement': contract['statement'], 'identity': source_identity(fact),
+    row = {'ref': ref, 'statement': contract['statement'], 'identity': source_identity(fact, include_context=False),
             'identity_use': 'attribution_only_not_additional_claim_authorization',
             'sample_boundary': contract.get('sample_boundary'), 'material_kind': contract.get('material_kind'),
-            'source_role': contract.get('source_role'),
+            'source_role': contract.get('source_role'), 'authorized_numbers': authorized_numbers(fact),
             'authorized_metric': fact.get('numeric_context') if (fact.get('numeric_validation') or {}).get('passed') is True else None}
     from industry_quality import comparison_row
     row['comparison_axes'] = comparison_row(fact)
@@ -57,11 +77,11 @@ def writer_card(ref, fact):
             and fact.get('provenance',{}).get('locator',{}).get('status')=='verified'):
         row['original_context'] = quote
         row['context_use'] = 'attribution_and_conditions_only_not_extra_metrics_or_assertions'
-    from industry_source_document import context_view
     from industry_research_workspace import evidence_record
-    context = context_view(fact)
-    if context:
-        row['source_context'] = context
+    context = statistical_context(fact)
+    if 'source_document_context' in context:
+        context['source_context'] = context.pop('source_document_context')
+    row.update(context)
     row['evidence_record_id'] = evidence_record(fact)['record_id']
     return row
 
@@ -70,8 +90,12 @@ def expand_aliases(value, packet, selected):
     """Only aliases actually cited by this answer may be rendered as source names."""
     if not isinstance(value, str):
         return value
+    title_terms = {match[0] for ref in selected
+                   for match in ALIAS.finditer(str(packet['_facts'][packet['_refs'][ref]].get('source_title') or ''))}
     def label(match):
         alias = match[0]
+        if alias not in packet['_refs'] and alias in title_terms:
+            return alias
         if alias not in selected:
             raise ValueError('uncited_alias_in_analysis')
         fact = packet['_facts'][packet['_refs'][alias]]
@@ -94,14 +118,21 @@ def same_premises(claim, old_cards, current_cards):
     def projection(fact):
         row = {k:fact.get(k) for k in ('fact_contract','numeric_context','numeric_validation',
                 'source_title','source_url','evidence_scope','eligible_for_report','scope_match','source_context','source_document_context')}
-        # Writer projections omit only the duplicated locator quote; its SHA,
-        # offsets, source ID and the exact licensed statement must still match.
+        # The writer can omit the duplicated quote and an isolated import can
+        # assign another database row ID for the same verified original.
         provenance = fact.get('provenance') or {}
         locator = provenance.get('locator') or {}
         compact_locator = {k:v for k,v in locator.items() if k!='quote'}
         if locator.get('quote'):
             import hashlib
             compact_locator['quote_sha256'] = hashlib.sha256(locator['quote'].encode()).hexdigest()
+        if (compact_locator.get('status') == 'verified'
+                and re.fullmatch(r'[a-f0-9]{64}', str(compact_locator.get('body_sha256') or ''))
+                and re.fullmatch(r'[a-f0-9]{64}', str(compact_locator.get('quote_sha256') or ''))
+                and isinstance(compact_locator.get('start'), int)
+                and isinstance(compact_locator.get('end'), int)
+                and 0 <= compact_locator['start'] < compact_locator['end']):
+            compact_locator.pop('source_id', None)
         row['provenance'] = {**provenance,'locator':compact_locator}
         return row
     return bool(refs) and all(eid in old_cards and eid in current_cards

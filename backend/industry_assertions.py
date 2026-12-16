@@ -298,6 +298,19 @@ def assertion_issues(text, facts):
             for pattern, support, code, message in conclusions:
                 if re.search(pattern, line) and not any(re.search(support, str(f.get('evidence_quote') or f.get('fact') or '')) for f in rows):
                     add(code, message)
+            from industry_grounding import ISC_AGENT_DEVELOPMENT_REPORT
+            if (re.search(r'碎片化|规模化应用推广', line) and '赛迪顾问' in line
+                    and any(str(f.get('source_url') or '').split('#', 1)[0] == ISC_AGENT_DEVELOPMENT_REPORT for f in rows)
+                    and not any(f.get('publisher') == '赛迪顾问' and '碎片化' in str(f.get('evidence_quote') or '')
+                                for f in rows)):
+                add('publisher_attribution_unsupported', '这项需求碎片化判断出自中国互联网协会的智能体应用发展报告。')
+            if (re.search(r'碎片化|规模化应用推广', line)
+                    and re.search(r'(?:短期爆发式增长|需求兑现障碍|行业(?:整体|总体)?(?:增速|增长速度))', line)
+                    and any(str(f.get('source_url') or '').split('#', 1)[0] == ISC_AGENT_DEVELOPMENT_REPORT for f in rows)
+                    and not any(re.search(r'短期爆发式增长|需求兑现障碍|行业(?:整体|总体)?(?:增速|增长速度)', str(f.get('evidence_quote') or f.get('fact') or ''))
+                                for f in rows)):
+                add('market_adoption_growth_inference_unsupported',
+                    '需求碎片化材料只支持快速规模化推广困难。短期增长走势和需求兑现情况须用相应期间及指标另行核验。')
             if (re.search(r'证监会旗下报告|证监会发布的报告', line)
                     and not any(re.search(r'证监会', str(f.get('publisher') or ''))
                                 or re.match(r'https?://(?:[^/]+\.)?csrc\.gov\.cn(?:/|$)', str(f.get('source_url') or '')) for f in rows)):

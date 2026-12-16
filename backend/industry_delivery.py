@@ -101,7 +101,7 @@ def review_reason_summary(reasons):
                                 if r.get('code') == 'risk_claim_support_pending' and r.get('dimension')))
     parts = []
     if chapters:
-        parts.append('第' + '、'.join(map(str, chapters)) + '章分析结论待语义复核')
+        parts.append('第' + '、'.join(map(str, chapters)) + '章尚需逐章验收')
     if risks:
         parts.append('未完成风险评估：' + '、'.join(risks))
     if support:
@@ -114,6 +114,10 @@ def review_reason_summary(reasons):
 
 def assessment_review_plan(cause, dimension=''):
     """Match the correction task to the rejected claim instead of buying more data."""
+    if cause == 'claim_support_pending':
+        return ('逐项核对证据编号，引文只取对应陈述中连续出现的原文，再提交独立复核。',
+                '本轮评分理由、适用证据、授权陈述及支持复核诊断。',
+                '原文定位有效且独立复核通过后方可保留评分。复核若发现推理或范围问题，修订理由后重新提交。')
     if cause == 'claim_support_rejected':
         plans = {
             '政策与监管风险':(
@@ -146,6 +150,18 @@ def assessment_review_plan(cause, dimension=''):
         return ('回到排名正文或原始表，逐项核对主体、细分市场、统计期间、指标和名次；报告标题、发布消息和选样名单不能替代排名结果。',
                 '原始排名表或完整正文、排序方法、统计期间和市场边界；本轮引用及评分诊断。',
                 '排名结论有对应的授权原文后再独立评估；仍缺材料则删除排名判断并保留未知。')
+    if cause == 'market_structure_severity_unsubstantiated':
+        return ('核对份额的范围和比较基准，再查同一细分市场的供应商依赖、替代条件或采购结果。结合实际影响判定竞争风险。',
+                '份额原表及分母、可比基准、采购和替代记录。',
+                '市场结构与受影响对象、竞争后果分别可追溯；缺少后果证据时保留该风险待核。')
+    if cause == 'billing_transition_severity_unsubstantiated':
+        return ('核对同一细分市场的实际付费转化、续约及交付损益，分清计费上线与收入兑现。',
+                '可比付费客户及续约分母、已确认收入和交付成本、统计期。',
+                '在对应期间核实商业变化对收入或盈利的实际影响，再复核评分理由。')
+    if cause == 'platform_migration_scope_overstated':
+        return ('按供应商与迁移路径核对受影响部署，分别核验重配、停服和迁移后可用性。',
+                '停服及迁移原件、执行记录、受影响对象、重复开发工时及验收记录。',
+                '评分理由与已核实的路径和影响对应；不能确认覆盖面的影响保留为具名案例。')
     if cause in {'source_corroboration_overstated', 'numeric_corroboration_not_comparable'}:
         return (
             '逐项核对原始报告、发布方及转载关系；同一原始报告或同文转载合并计数。'
@@ -177,6 +193,22 @@ def assessment_review_plan(cause, dimension=''):
 
 def task_criteria(topic):
     """A test report, financial population and policy duty have different completion criteria."""
+    if topic == '近三至五年历史序列与CAGR':
+        return ('取得同一统计机构的连续年度原表，逐年对照指标定义、地域、单位和统计对象。保留修订版本及其发布日期。',
+                '三至五年同口径历史市场金额、复合增速原表或可复算端点，以及统计范围和覆盖说明。',
+                '原表至少含三个连续历史年份。分别注明已披露的历史金额、由端点计算的增速及独立预测。')
+    if topic == '各环节价值分配及毛利率':
+        return ('按环节核对同期间收入和直接成本的原始披露，再计算适用范围内的毛利率。市场规模份额另列。',
+                '覆盖各环节的同口径收入、直接成本和样本范围，以及分环节统计方法。',
+                '各环节收入与成本可回查且口径可比。只取得单家企业数据时，将毛利率限于该企业样本。')
+    if topic == '融资规模及阶段地域分布':
+        return ('取得覆盖同一期间和地域的交易原始记录，按交割或确认口径去重后分轮次和地域统计。',
+                '交易完成状态、轮次、地域、披露金额及币种，未披露金额与涵盖总体说明。',
+                '总额、轮次及地域按同一交易总体计算，另列金额未披露交易及样本覆盖。')
+    if topic == '资本热度与估值风险':
+        return ('在研究范围内按同一交易总体核对已完成融资、投后估值及退出或流动性记录，区分一级交易与二级价格波动。',
+                '原始交易记录、交割或完成状态、币种、期间、地域、估值口径及样本覆盖。',
+                '同类交易的金额和估值可追至披露，明确缺值范围；单笔融资和单日行情各保留其样本边界。')
     if re.search(r'经营与技术研发风险|知识产权|数据合规|法务|诉讼|法律披露', topic):
         return ('区分经营、研发和合规风险，逐项核对风险事项、适用主体、权利义务及实际发生记录；法律披露不替代性能测试。',
                 '原始风险披露、合同与知识产权材料、数据使用授权、适用规则及事件或履行记录。',
@@ -197,6 +229,14 @@ def task_criteria(topic):
         return ('回到来源模型及方法，核对目标期、假设、情景和触发条件；历史预测不能充当实际值。',
                 '原始预测报告、基期、目标期、假设与方法、触发变量和更新记录。',
                 '目标期、基期及假设可定位，情景与实际值分开；缺模型或假设时只列来源观点，不补造预测金额。')
+    if '行业集中度CR3/CR5或HHI' in topic:
+        return ('确定同一市场范围和统计期，核对原始CR3/CR5或HHI；计算HHI时核实企业份额覆盖及计算方法。',
+                '集中度原表或完整份额分布、市场定义、统计期、分母和计算方法。',
+                '集中度可按同一期、同一范围复算；覆盖不足时记录缺项。')
+    if '头部玩家市场份额及分母' in topic:
+        return ('定位份额表，逐家核对厂商数值、纳入的产品收入及所在子市场分母。',
+                '原始厂商份额表、头部玩家收入定义、统计期、细分市场和份额分母。',
+                '每个厂商的数值能够回查到原表，使用不同分母的厂商分别列示。')
     if re.search(r'竞争|集中度|份额|玩家|五力|护城河', topic):
         return ('分别核对定性玩家分层与CR3/CR5、HHI或量化份额；记录细分市场、地域、统计期及分母，企业数不能替代集中度。',
                 '原始玩家分类、市场份额表、CR或HHI定义、行业及地域范围、期间和分母。',
@@ -287,11 +327,40 @@ def risk_status_section(risk, scope, title='综合评估'):
     overall = risk.get('overall_score') if assessed == total else None
     status = (f'本轮{total}个启用风险维度中，{assessed}项形成模型初评，{total-assessed}项未完成评估；其中{pending}项判断支持关系尚待复核。' if pending else
               f'本轮{total}个启用风险维度中，{assessed}项已评估，{total-assessed}项未完成评估。')
+    checks = risk.get('verified_risk_checks') or []
+    comparability = dimensions.get('数据口径与证据可靠性风险') or {}
+    comparison_ids = (set(comparability.get('evidence_ids') or [])
+                      if _assessed_dimension(comparability) and not _support_pending(comparability)
+                      and re.search(r'口径|统计定义', comparability.get('reason') or '') else set())
+    topics = (
+        ('监管与交易审查', r'专项行动|拟人化互动服务|终端适配|分发处置|内容治理|安全审查'),
+        ('需求与部署进度', r'市场规模|部署进度|部署阶段|试点和全面推广|公开招标节奏'),
+        ('采购竞争与兼容要求', r'低价竞标|既有系统兼容|成交方式|公开招标的候选'),
+        ('收入与成本', r'AICC业务同期收入|收益核算|收费|获客|计费|续约率|预付款'),
+        ('运行交付与平台切换', r'Workflow-GYM|交接风险|迁至|迁往|迁移|交付|执行与验证'),
+        ('融资与估值', r'收购|发行股份|估值|禁售|配售|发行价后续表现|收市价与发行价|固定名单的(?:六个周五)?发行价对照'),
+    )
+    topic_checks = {topic: [] for topic, _ in topics}
+    topic_checks['其他核查项'] = []
+    for row in checks:
+        question = row.get('question') or ''
+        ids = row.get('evidence_ids') or []
+        if not row.get('text') or not ids:
+            continue
+        if question == '市场规模来源口径检查' and set(ids) == comparison_ids:
+            continue
+        topic = next((name for name, pattern in topics if re.search(pattern, question)), '其他核查项')
+        topic_checks[topic].append(f"- {row['text']} " + ' '.join(f'[{eid}]' for eid in ids))
+    check_groups = [
+        f'#### {name}\n\n' + '\n'.join(lines)
+        for name, lines in topic_checks.items() if lines
+    ]
+    check_section = '\n### 项目核查重点\n\n' + '\n\n'.join(check_groups) + '\n' if check_groups else ''
     return (f'## 14. {title}\n\n' + status
             + ('总分暂不计算。' if overall is None else f'模型风险'+('初评总分' if pending else '总分')+f'：{overall}（启用维度等权均值）。')
             + '评分尚未人工校准，不是风险概率；引用规则通过不等于判断已获语义证明。\n\n'
             '| 风险维度 | 评估状态 | 模型分值 | 风险等级 | 判断依据或未评分原因 | 证据编号 |\n'
-            '| --- | --- | --- | --- | --- | --- |\n'+'\n'.join(rows)+'\n'+'\n\n'.join(reference_notes)+'\n')
+            '| --- | --- | --- | --- | --- | --- |\n'+'\n'.join(rows)+'\n'+'\n\n'.join(reference_notes)+'\n'+check_section)
 
 
 def verification_tasks(payload, risk, degradations, scope):
@@ -335,6 +404,8 @@ def verification_tasks(payload, risk, degradations, scope):
             completion='引用归属、单项指标和预测属性复核通过后再评估；未通过继续保留未知，不强行补分。'
             if validation_cause=='claim_support_rejected':
                 reason='评分理由的支持关系未通过，需按本维度核对原文及推理；不表示行业经营恶化。'
+            if validation_cause=='claim_support_pending':
+                reason='该评分理由尚未取得有效的独立复核结论。'
             specific = assessment_review_plan(validation_cause,topic)
             if specific:
                 action, materials, completion = specific
@@ -426,6 +497,12 @@ def verification_tasks(payload, risk, degradations, scope):
         if not isinstance(note,dict):continue
         chapter = note.get('chapter')
         if chapter in ({8,9} if scope.get('capital_market')=='none' else set()) or (chapter==12 and not scope.get('named_companies')):continue
+        if note.get('review_type') == 'accepted_research_limits':
+            for question in note.get('content_coverage', []):
+                topic = question['question']
+                add(f'accepted-limit:{chapter}:{topic}', f'第{chapter}章 {topic}', question['accepted_scope_limit'],
+                    kind=topic, chapter=chapter, ids=question.get('evidence_ids') or [])
+            continue
         if note.get('review_type') == 'statement_synthesis_review':
             # Later notes describe the current chapter. Older attempts already
             # live in the plan/recovery journal and must not create more work.
@@ -442,7 +519,7 @@ def verification_tasks(payload, risk, degradations, scope):
             task_type='synthesis_review',chapters=chapters,ids=ids,reference_limit=18)
         task=tasks[-1]
         task.update(priority='中',action='对照下列章节问题与已选原文，补齐有依据的分析；优先处理事实纠错、评分拒绝和缺证任务。不得用宏观规模填充竞争或技术比较。',
-                    materials='对应章节、已选证据链接和材料覆盖表；不需要把全部章节作为失败任务重写。',
+                    materials='对应章节、已选证据链接和材料覆盖表。',
                     completion='逐章说明已回答的问题及仍缺的材料；有依据的判断通过复核，无依据的部分继续保留未知。',
                     chapter_questions=[{'chapter':n['chapter'],'coverage':n.get('content_coverage') or []} for n in synthesis])
         task['subtasks'] = []
@@ -455,10 +532,25 @@ def verification_tasks(payload, risk, degradations, scope):
                 covered_questions[topic] = question
                 if question.get('answer_verified') is True:
                     continue
+                history_reviewed = (topic == '近三至五年历史序列与CAGR'
+                                    and question.get('historical_series_available') is True
+                                    and question.get('cagr_available') is True
+                                    and question.get('model_revision_complete') is True)
                 criteria = task_criteria(topic)
-                completion = ('；'.join(question['criteria'])+'；逐项核对并记录适用范围及原文位置。'
-                              if question.get('criteria') else criteria[2] if criteria else
-                              '逐项核对所引材料与本问题的关系；有依据的分析经复核保留，缺少的材料明确登记。')
+                if history_reviewed:
+                    criteria = ('人工核对所引连续历史序列与增速的市场定义和统计期。',
+                                '已定位的连续历史原表、指标定义和本轮支持复核记录。',
+                                '确认历史数据、增速与范围均与原表对应，独立预测继续单列。')
+                if criteria:
+                    action, materials, completion = criteria
+                else:
+                    action = '核对本题已选原文与当前判断，记录仍缺的条件及材料。'
+                    materials = '本题当前正文、已选原文、来源位置及复核记录。'
+                    completion = '逐项核对所引材料与本问题的关系；有依据的分析经复核保留，缺少的材料明确登记。'
+                    if question.get('criteria'):
+                        completion = '；'.join(question['criteria'])+'；逐项核对并记录适用范围及原文位置。'
+                if question.get('next_action') == 'review_existing_material':
+                    action = '先核对已有候选原文的单位、统计口径和适用范围。' + (' ' + action if criteria else '')
                 question_key = f'{n["chapter"]}:{topic}'
                 task['subtasks'].append({'task_id':task['task_id']+f'-C{n["chapter"]}-Q'+hashlib.sha256(question_key.encode()).hexdigest()[:8].upper(),
                     'question_id': question.get('question_id'),
@@ -471,9 +563,8 @@ def verification_tasks(payload, risk, degradations, scope):
                     'evidence_ids':question.get('evidence_ids') or [],
                     'next_action': question.get('next_action'), 'claim_support_states': question.get('claim_support_states', []),
                     'model_revision_complete': question.get('model_revision_complete') is True,
-                    'action': ('先核对已有候选原文的单位、统计口径和适用范围；通过核验后再决定是否仍需补充资料。'
-                        if question.get('next_action')=='review_existing_material' else criteria[0] if criteria else '核对本题已选原文与当前判断，记录仍缺的条件及材料。'),
-                    'materials': criteria[1] if criteria else '本题当前正文、已选原文、来源位置及复核记录。',
+                    'history_reviewed': history_reviewed,
+                    'action': action, 'materials': materials,
                     'completion':completion})
             rejections = n.get('active_analysis_rejections', n.get('analysis_rejections', []))
             for number, rejection in enumerate(rejections, 1):
@@ -516,8 +607,7 @@ def verification_tasks(payload, risk, degradations, scope):
 def evaluation_inputs(payload):
     """Keep industry evaluation distinct from risk, without inventing a rating."""
     from industry_grounding import sample_boundary, complete_excerpt
-    from industry_research import risk_fact_text, numeric_mentions, claim_semantic_issues
-    from industry_fact_contracts import risk_admitted
+    from industry_research import risk_fact_applicable, risk_fact_text, numeric_mentions, claim_semantic_issues
     from industry_analysis import observed_business
     from industry_passages import policy_obligation
     from industry_grounding import passage_tasks
@@ -528,7 +618,7 @@ def evaluation_inputs(payload):
         '| 评价方向 | 本轮可用输入 | 判断边界 |','| --- | --- | --- |']
     for label,module in groups:
         cards=[f for f in payload.get('facts',[]) if f.get('module')==module and f.get('eligible_for_report') is not False
-               and risk_admitted(f, {'市场规模与增长':'市场增长与需求风险','商业模式与盈利逻辑':'商业化与盈利模式风险',
+               and risk_fact_applicable(f, {'市场规模与增长':'市场增长与需求风险','商业模式与盈利逻辑':'商业化与盈利模式风险',
                     '政策与监管':'政策与监管风险','技术路线对比':'技术迭代与替代风险'}[module])
                and f.get('scope_match')=='in_scope' and not sample_boundary(f)
                and (f.get('provenance') or {}).get('locator',{}).get('status')=='verified'
@@ -538,7 +628,13 @@ def evaluation_inputs(payload):
         if module == '技术路线对比':
             # A headline about a "breakthrough" is not an input about testing,
             # performance or cost. Keep it in its source chapter if admissible.
-            cards = [f for f in cards if passage_tasks(f) & {'技术测试条件','技术性能','技术成本'}]
+            cards = [f for f in cards if (f.get('numeric_validation') or {}).get('passed') is True
+                     and passage_tasks(f) & {'技术测试条件','技术性能','技术成本'}]
+        if module == '商业模式与盈利逻辑':
+            cards = [f for f in cards if observed_business(f)
+                     and (f.get('numeric_validation') or {}).get('passed') is True
+                     and (f.get('numeric_context') or {}).get('is_forecast') is False
+                     and f.get('evidence_scope') in {'industry_level', 'segment_level'}]
         def input_rank(fact):
             statement = (fact.get('fact_contract') or {}).get('statement') or risk_fact_text(fact)
             fit = (observed_business(fact) if module == '商业模式与盈利逻辑' else
@@ -568,8 +664,15 @@ def evaluation_inputs(payload):
 
 def tasks_section(tasks, title='后续研究点'):
     tasks = consolidate_verification_tasks(tasks)
-    return ('## 16. '+title+'\n\n以下为待完成的核验任务；未表示已补搜、访谈或采购，也不预设人员、工期及费用。\n\n'
-            +__import__('industry_reader').task_brief(tasks)+'\n')
+    limits = [task for task in tasks if str(task.get('key', '')).startswith('accepted-limit:')]
+    followups = [task for task in tasks if task not in limits]
+    sections = ['## 16. '+title, '以下为待完成的核验任务；未表示已补搜、访谈或采购，也不预设人员、工期及费用。']
+    if limits:
+        sections.append('### 已登记的研究边界')
+        sections.extend(f"- **{_cell(task['topic'])}**。{_cell(task['reason'])}" for task in limits)
+    if followups or not limits:
+        sections.append(__import__('industry_reader').task_brief(followups))
+    return '\n\n'.join(sections)+'\n'
 
 
 def verification_task_table(tasks, include_reference_index=True, reference_index_only=False, reference_location='本节候选清单'):
@@ -726,6 +829,7 @@ def refresh_summary_readiness(report, risk, degradations, scope):
     dimensions = {d.get('name'): d for d in (risk.get('dimensions') or []) if isinstance(d, dict)}
     unknown = [name for name in active_risk_dimensions(scope) if not _assessed_dimension(dimensions.get(name) or {})]
     pending = [n for n in degradations if isinstance(n.get('chapter'), int) and 1 <= n['chapter'] <= 14
+               and n.get('review_type') != 'accepted_research_limits'
                and not (n['chapter'] in {8, 9} and scope.get('capital_market') == 'none')
                and not (n['chapter'] == 12 and not scope.get('named_companies'))]
     parts = []
@@ -777,7 +881,7 @@ def finalize_synthesis(report, payload, risk, degradations, scope, plans=None):
     report=refresh_summary_readiness(report,risk,degradations,scope)
     from industry_quality import summary_candidates
     summaries = summary_candidates(report, payload, plans or {}, claims)
-    report=refresh_conclusion_summary(report,summaries,scope,plans=plans)
+    report=refresh_conclusion_summary(report,summaries,scope,plans=plans,detailed_conclusions=claims)
     return reader_cleanup(report),tasks
 
 

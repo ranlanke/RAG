@@ -4,8 +4,44 @@ Uses the established bounded, journaled recovery pipeline. Proposal generation
 only consumes the final report and retains its own workflow and dependencies.
 """
 import json
+import os
 
 VERSION = 'industry-chapter-research-v2-pause-only'
+
+
+def rolling_engine_enabled():
+    return os.getenv('INDUSTRY_ROLLING_ENGINE_ENABLED', 'false').strip().lower() in ('true', '1', 'yes', 'on')
+
+
+def rolling_engine_chapters():
+    selected = []
+    for token in os.getenv('INDUSTRY_ROLLING_ENGINE_CHAPTERS', '2,3,4,5,6').split(','):
+        token = token.strip()
+        if token.lower() == 'all':
+            try:
+                from .industry_chapter_specs import FULL_RESEARCH_ORDER
+            except ImportError:
+                from industry_chapter_specs import FULL_RESEARCH_ORDER
+            return list(FULL_RESEARCH_ORDER)
+        if token.isdecimal() and 1 <= int(token) <= 16 and int(token) not in selected:
+            selected.append(int(token))
+    return selected
+
+
+def run_rolling_chapter_subset(chapters=None, *, sources, scope, invoke, search_fn=None, emit=None,
+                               asset_dir=None, store=None, initial_corpus_llm=True, **budget_options):
+    """Explicit opt-in entry point for callers supplying raw sources and model transport."""
+    if not rolling_engine_enabled():
+        return None
+    try:
+        from .industry_rolling_engine import run_rolling_chapters
+    except ImportError:
+        from industry_rolling_engine import run_rolling_chapters
+    enabled = rolling_engine_chapters()
+    selected = enabled if chapters is None else [c for c in chapters if c in enabled]
+    return run_rolling_chapters(selected, sources=sources, scope=scope, invoke=invoke, search_fn=search_fn,
+                                emit=emit, asset_dir=asset_dir, store=store, initial_corpus_llm=initial_corpus_llm,
+                                **budget_options)
 
 
 def prepare_chapter_packages(payload, packages, project):

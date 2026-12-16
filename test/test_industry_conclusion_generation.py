@@ -57,7 +57,7 @@ def test_one_rejected_inference_keeps_a_separate_supported_observation_and_sourc
     project = SimpleNamespace(industry_statement_plans={2: {'evidence_ids': [EID],
         'analysis_claims': [c, other], 'analysis_rejections': []}}, industry_report_degradations=[])
     def invoke(role, prompt, trace):
-        packet = json.loads(prompt.split('\n', 1)[1])
+        packet, _ = json.JSONDecoder().raw_decode(prompt.split('\n', 1)[1])
         return response(packet, [verdict(row, f, 'supported' if row.get('conclusion') else 'unsupported')
                                   for row in packet['claims']])
     sections = {}

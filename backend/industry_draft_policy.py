@@ -61,6 +61,7 @@ def question_alignment_issue(claim):
         positive = [c for field in ('conclusion', 'text') for c in _actual_payment_clauses(claim.get(field))]
         actual = any(re.search(r'(?:实际|已|正在|目前|现行).{0,12}(?:采用|收费|支付|付费|采购|订阅|购买)|'
                               r'(?:客户|用户|企业).{0,12}(?:支付|购买|采购|订阅)|'
+                              r'付费[^。！？；，,]{0,12}用户占比(?:持续|已经|有所)?(?:提升|上升|下降)|'
                               r'(?:收费|售价|定价|价格|订阅费|套餐|服务费).{0,12}\d+(?:\.\d+)?\s*(?:元|美元|人民币|美金|/次|/月|/年)', c)
                      for c in positive)
         if not actual:

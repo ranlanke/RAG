@@ -113,6 +113,7 @@ def reading_copy(rendered, chapter, claims, coverage=()):
 def concise_tasks(tasks, include_chapter_topics=True):
     """Bounded reading queue; complete tasks are saved in the independent ledger."""
     from industry_delivery import _cell
+    from industry_reader import _first_sentence
     if not tasks:return '本轮未登记额外核验事项，仍需人工复核原文与判断。'
     priority={'最高':0,'高':1,'中':2,'低':3}
     indexed=list(enumerate(tasks));indexed.sort(key=lambda pair:(priority.get(pair[1].get('priority'),1),pair[0]))
@@ -121,21 +122,33 @@ def concise_tasks(tasks, include_chapter_topics=True):
     for _,task in shown:
         topic=str(task.get('topic') or '待确认问题')
         key=str(task.get('task_id') or task.get('key') or '')
-        from industry_reader import _first_sentence
-        action=_first_sentence(task.get('action'),'核对该问题的原始材料与适用条件。')
-        done=_first_sentence(task.get('completion'),'有依据则修订判断，仍缺证则明确保留未知。')
-        detail=action+(' '+done if done!=action else '')
+        action_text = str(task.get('action') or '').removeprefix(
+            '先核对现有候选是否满足本维度指标；不足时再按下述要求补证。')
+        action = _first_sentence(action_text, '')
+        done = _first_sentence(task.get('completion'), '有依据则修订判断，仍缺证则明确保留未知。')
+        detail = ' '.join(dict.fromkeys(text for text in (action, done) if text))
         material=_first_sentence(task.get('materials'),'')
         if material:detail+=' 材料：'+material
         subs=task.get('subtasks') or []
         if len(subs)==1:
             sub_action=_first_sentence(subs[0].get('action'),'')
             if sub_action:detail+=' 子任务入口：'+sub_action
-        refs=task.get('review_references') or []
+        refs = task.get('review_references') or []
+        if task.get('task_type') == 'synthesis_review' and len(task.get('chapters') or []) > 1:
+            refs = []  # Individual chapter sources are in the task ledger.
         ref=next((r for r in refs if re.match(r'^https?://[^\s<>]+$',str(r.get('url') or ''))),None)
         if ref:detail+=' 候选入口：['+str(ref.get('evidence_id') or '原始材料')+']('+str(ref['url']).replace('(','%28').replace(')','%29')+')。'
         lines.append('| '+' | '.join(_cell(v) for v in (task.get('priority') or '高',key+' '+topic,detail))+' |')
-    lines += ['',f'本节仅列前{len(shown)}项优先工作，共{len(tasks)}项。完整问题、子任务、材料及完成条件保留在本轮独立结论证据台账；候选来源不作为已核实结论。']
+    if include_chapter_topics:
+        subtasks = [sub for _, task in indexed for sub in task.get('subtasks') or []
+                    if sub.get('topic') in {'近三至五年历史序列与CAGR', '各环节价值分配及毛利率', '融资规模及阶段地域分布'}
+                    and not sub.get('history_reviewed')]
+        if subtasks:
+            lines += ['', '### 主要章节缺口', '']
+            for sub in subtasks:
+                action = _first_sentence(sub.get('completion'), '回到原始披露核对统计期间与范围。')
+                lines.append(f"- 第{sub['chapter']}章 {sub['topic']}。{action}")
+    lines += ['', '完整核验事项、材料及完成条件见独立结论证据台账。']
     return '\n'.join(lines)
 
 

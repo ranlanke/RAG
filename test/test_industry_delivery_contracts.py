@@ -114,7 +114,8 @@ def test_correct_policy_dates_and_penalty_distinctions_are_not_rejected():
 
 
 def test_source_index_deduplicates_chapters_and_exports_original_urls():
-    f=card();report='## 1. 摘要\nE-111111111111\n## 2. 定义\nE-111111111111\n## 15. 信息来源\n旧\n## 16. 后续研究'
+    f=card(scope_match='in_scope', provenance={'locator': {'status': 'verified'}})
+    report='## 1. 摘要\nE-111111111111\n## 2. 定义\nE-111111111111\n## 15. 信息来源\n旧\n## 16. 后续研究'
     indexed,meta=append_evidence_index(report,{'facts':[f]},[('章节',[])]*16,{i:{'facts':[f]} for i in range(1,17)})
     assert indexed.count('https://stats.example/report')==1
     assert '第1、2章' in indexed and '原始统计表' in indexed

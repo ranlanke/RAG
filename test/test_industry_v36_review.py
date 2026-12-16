@@ -46,7 +46,7 @@ def make_claims(count):
 
 
 def complete(prompt):
-    packet=json.loads(prompt.split('\n',1)[1].split('\n本组',1)[0])
+    packet, _ = json.JSONDecoder().raw_decode(prompt.split('\n', 1)[1])
     return json.dumps({'packet_fingerprint':packet['packet_fingerprint'],'reviews':[
         {'claim_id':c['claim_id'],'status':'supported','reason':'主体与所引原文保持一致且明确保留适用范围。',
          'quotes':[{'evidence_id':eid,'quote':packet['cards'][eid]['statement'][:35]} for eid in c['evidence_ids']]}

@@ -36,11 +36,13 @@ def passage_issues(text, *, analysis=False):
         issues.append('incomplete_proposition')
     if re.match(r'^\s*[>＞]?\s*注[：:]\s*(?:以上|上述|以下|下表)', text):
         issues.append('dependent_caveat')
-    if any(text.count(a) != text.count(b) for a, b in [('“', '”'), ('「', '」')]) or text.count('"') % 2:
+    # Some publishers use a closing curly quote at both ends of an inline name.
+    quote_check = re.sub(r'”([^“”\s，。；、]{1,40})”', r'“\1”', text)
+    if any(quote_check.count(a) != quote_check.count(b) for a, b in [('“', '”'), ('「', '」')]) or text.count('"') % 2:
         issues.append('unclosed_quotation')
     if re.search(r'全产业链梳理\s*[:：]', text) and len(re.findall(r'[、,，]', text)) >= 4:
         issues.append('title_stock_list')
-    if re.search(r'\.{3,}|…{1,}', text):
+    if re.search(r'\.{3,}|…{1,}|(?:\\n\s*){2,}.{0,180}\s[-—]\s[^。！？]{1,20}[。]?$', text):
         issues.append('elided_source_passage')
     if re.search(r'(?:行业主要|主要)(?:上市公司|上市企业)\s*[:：]', text):
         issues.append('title_stock_list')
@@ -57,7 +59,7 @@ def passage_issues(text, *, analysis=False):
         issues.append('table_of_contents')
     if len(re.findall(r'(?:^|\s)[#*\\]+|\\\s*(?:财经|娱乐|房产|旅游|教育|时尚)', text)) >= 3:
         issues.append('navigation_fragment')
-    if re.search(r'(?:与|以及|及|或者|包括|其中|如下|由|在|为|，|、|：|:|\(|（)\s*[。.]?$', text):
+    if re.search(r'(?:与|以及|及|或者|包括|其中|如下|由|在|(?<!行)为|，|、|：|:|\(|（)\s*[。.]?$', text):
         issues.append('incomplete_proposition')
     if re.match(r'^[，,。；;：:）)"”]|^[-+−]?\d+(?:\.\d+)?\s*[%％]', text):
         issues.append('incomplete_proposition')
@@ -119,7 +121,7 @@ def policy_obligation(text):
     This is a conservative display/coverage rule, not a full legal opinion.
     """
     text = re.sub(r'^第[一二三四五六七八九十百\d]+条\s*', '', str(text).strip())
-    match = re.search(r'^([^。；;]{2,35}?)(应当|不得|必须|禁止)([^。；;]{3,160})', text)
+    match = re.search(r'^([^。；;]{2,35}?)(应当|应(?=采取[^。；;]{0,20}(?:整改|下架))|不得|必须|禁止)([^。；;]{3,160})', text)
     if not match:
         return None
     actor, modal, action = match.groups()
@@ -140,7 +142,7 @@ def policy_purpose_or_principle(text):
 
 def has_predicate(text):
     """A research heading naming topics is not a proposition about them."""
-    return bool(re.search(r'是|为|有|达到|占据|占比|领先|增长|下降|提高|提升|降低|包括|形成|提供|服务|负责|采用|支付|要求|应当|不得|必须|提出|推动|支持|导致|决定|表明|显示|认为|指出|呈现|改变|影响|验证|限制|面临|建立|发布|推出|加强|追求|促进|承担|完成|减少|增多|保护|保障|走向|走到|兑现|出现|演进|保持|取得|进入|处于|成为|确定性最高|弹性最大|竞争激烈|集中度较高|集中度较低',text))
+    return bool(re.search(r'是|为|有|达到|进行(?:了)?(?:系统)?(?:评估|测试|验证)|在进网检测中依据[^。；;]{2,20}开展|占据|占比|领先|增长|下降|提高|提升|降低|包括|形成|提供|服务|负责|采用|支付|要求|应当|不得|必须|提出|推动|支持|导致|决定|表明|显示|认为|指出|呈现|改变|影响|验证|限制|面临|建立|发布|推出|加强|追求|促进|承担|完成|减少|增多|保护|保障|走向|走到|兑现|出现|演进|保持|取得|进入|处于|成为|确定性最高|弹性最大|竞争激烈|集中度较高|集中度较低',text))
 
 
 def atomic_passages(body):
@@ -151,6 +153,9 @@ def atomic_passages(body):
     body=re.sub(r'(?<=[\u4e00-\u9fffA-Za-z0-9，、])\r?\n(?=[\u4e00-\u9fff0-9（《])',' ',body)
     for paragraph in body.splitlines():
         pending = ''
+        market_scope = ''
+        dated_meeting = ''
+        risk_scope = ''
         for match in re.finditer(r'[^。！？；;\n]+(?:[。！？；;][”」"]?|$)', paragraph):
             text = (pending + match[0]).strip(' -*#\t\r\n')
             problems = passage_issues(text)
@@ -158,8 +163,46 @@ def atomic_passages(body):
                 pending = text
                 continue
             pending = ''
+            if risk_scope:
+                if not problems and re.match(r'对于敏感领域及重点行业[，,]由网信部门联合行业主管部门', text):
+                    yield (risk_scope + text).rstrip('。！？；;')
+                    risk_scope = ''
+                    continue
+                risk_scope = ''
+            if not problems and re.search(r'根据应用场景和潜在影响[，,]审慎稳妥开展智能体分级治理。$', text):
+                risk_scope = text
+            if market_scope:
+                # The next sentence may contain a projection whose geography
+                # and market name are explicit in the preceding sentence only.
+                from industry_grounding import compound_market_numbers
+                projection = market_scope + text
+                cards = compound_market_numbers(projection)
+                if len(cards) == 3 and not problems and len(projection) <= 650:
+                    yield projection.rstrip('。！？；;')
+                    market_scope = ''
+                    continue
+                market_scope = ''
+            if dated_meeting:
+                # A launch sentence referring directly to the preceding meeting
+                # can use its date. Unlinked sentences keep their own boundaries.
+                if (not problems and re.search(r'^(?:会|论坛|大会|发布会)上[，,]?[^。！？]{0,28}(?:正式)?(?:发布|推出|上线)', text)
+                        and len(dated_meeting + text) <= 650):
+                    yield (dated_meeting + text).rstrip('。！？；;')
+                    dated_meeting = ''
+                    continue
+                yield dated_meeting.rstrip('。！？；;')
+                dated_meeting = ''
             if 12 <= len(text) <= 650 and not problems:
+                if (re.search(r'20\d{2}年?[-—–至到]20\d{2}年(?:间|期间).{1,55}市场(?:总)?规模', text)
+                        or re.search(r'市场(?:正|已)?呈现[^。]{1,20}。$', text)):
+                    market_scope = text
+                if (re.search(r'(?:20\d{2}年)?\d{1,2}月\d{1,2}日', text)
+                        and re.search(r'(?:会议|论坛|大会)[^。！？；]{0,35}(?:举行|召开)[。]$', text)):
+                    dated_meeting = text
+                    continue
                 yield text.rstrip('。！？；;')
+        if dated_meeting:
+            yield dated_meeting.rstrip('。！？；;')
 
 
 def temporal_years(text):
@@ -182,7 +225,10 @@ def numeric_temporal_attribute(quote, metric, value, unit):
     if not anchor or expected is None:
         return None
     results = []
-    from industry_grounding import metric_endpoint_period
+    from industry_grounding import compound_market_number, metric_endpoint_period
+    compound = compound_market_number(quote, metric, value, unit)
+    if compound:
+        return 'forecast' if compound['is_forecast'] else 'historical_base'
     endpoint = metric_endpoint_period(quote, metric, value, unit)
     for occurrence in re.finditer(re.escape(anchor), text):
         for number in re.finditer(NUMBER_PATTERN, text[occurrence.end():]):
@@ -203,7 +249,7 @@ def numeric_temporal_attribute(quote, metric, value, unit):
                 local += parenthetical[1]
             if re.search(r'从20\d{2}年(?:的)?$', local) and re.match(r'(?:起)?(?:增长|增|升|提高).{0,8}(?:至|到)20\d{2}', text[end:]):
                 kind = 'historical_base'
-            elif re.search(r'预测|预计|预估|有望|或将|情景|假设|目标|力争|争取|将达|锚定|第[一二三]步到20\d{2}年|forecast|projected', local, re.I):
+            elif re.search(r'预测|预计|预估|有望|或将|情景|假设|目标|力争|争取|将达|将(?:在|于|到)20\d{2}年(?:突破|达到|超过|增至|降至)|锚定|第[一二三]步到20\d{2}年|forecast|projected', local, re.I):
                 kind = 'forecast'
             elif re.search(r'估计|估算|预估|estimated', local, re.I):
                 kind = 'estimate'

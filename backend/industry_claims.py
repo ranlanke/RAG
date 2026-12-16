@@ -50,12 +50,25 @@ def claim_contract_issues(text, facts):
                     and re.search(r'集中度|CR[235]|HHI|市场份额|市占率', str((f.get('numeric_context') or {}).get('metric', '')), re.I)]
                 if not concentration:
                     add('concentration_inference_unsupported', '企业数量不能证明行业集中度或高度碎片化，需适用的份额或集中度指标。')
-        barrier = re.search(r'(?:低门槛|门槛.{0,6}(?:较低|更低|很低)|较低.{0,8}壁垒|壁垒.{0,6}(?:更高|较高|更低|较低)|隐含更高能力门槛)', line)
-        if barrier and not re.search(r'不能|不足以|是否|尚待|需核验',line[max(0,barrier.start()-15):barrier.start()]):
+        threshold = r'部署|开发|使用|上手|接入|操作|应用|技术使用'
+        product_context = list(re.finditer(
+            rf'(?:{threshold})(?:的|为)?(?:低门槛|门槛)|简化部署[^，。；;]{{0,8}}降低门槛|降低[^，。；;]{{0,8}}(?:{threshold})门槛', line))
+        barriers = re.finditer(r'低门槛|门槛[^，,。；;]{0,6}(?:较低|更低|很低)|较低[^，,。；;]{0,8}壁垒|'
+                               r'壁垒[^，,。；;]{0,6}(?:更高|较高|更低|较低)|隐含更高能力门槛', line)
+        for barrier in barriers:
+            if re.search(r'不能|不足以|是否|尚待|需核验', line[max(0,barrier.start()-15):barrier.start()]):
+                continue
+            if any(match.start() <= barrier.start() < match.end() for match in product_context):
+                continue
+            if (barrier[0].startswith(('低门槛', '门槛')) and ids and
+                    any(re.search(r'降低门槛|低门槛|门槛较低', str(f.get(field) or ''))
+                        for f in rows for field in ('evidence_quote', 'fact'))):
+                continue
             direct = [f for f in rows if re.search(r'准入(?:要求|条件)|许可(?:成本|要求)|迁移成本|专利保护|专利许可|研发投入|客户认证|资质要求|专用接口|硬件投入',
                 str(f.get('evidence_quote') or f.get('fact') or '')) and f.get('evidence_scope') in {'industry_level','segment_level'}]
             if not direct:
                 add('entry_barrier_inference_unsupported','企业数量或层级占比不能推出准入及技术壁垒，须有适用的准入、成本或能力证据。')
+                break
         if re.search(r'执行(?:效力|效果|力度).{0,8}(?:存疑|不足|薄弱|低下)',line) and not re.search(r'不能|不足以证明|是否',line):
             direct = [f for f in rows if re.search(r'执行效果|执行效力|执法检查|处罚决定|抽查结果', str(f.get('evidence_quote') or f.get('fact') or ''))]
             if not direct:

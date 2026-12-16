@@ -38,8 +38,13 @@ def evidence_quality(fact, scope):
     loc=(fact.get('provenance') or {}).get('locator') or {}
     quote=str(loc.get('quote') or fact.get('evidence_quote') or fact.get('fact') or '')
     context=str((fact.get('source_context') or {}).get('text') or quote)
-    from industry_source_quality import source_qualifications
+    from industry_grounding import agent_platform_migration_constraint
+    from industry_source_quality import mentions_focus, source_qualifications
     source_quality = source_qualifications(fact, scope)
+    requested_focus = source_quality['requested_focus']
+    if (requested_focus == 'background' and mentions_focus('多智能体', scope)
+            and loc.get('status') == 'verified' and agent_platform_migration_constraint(quote, fact.get('source_url'))):
+        requested_focus = 'core'
     issues=list(source_quality['issues'])
     if (re.search(r'思维导图|模板下载|素材下载|一键生成|点击下载',quote)
             and re.search(r'这是一个|收藏|点赞|模板|下载|分享',quote)):
@@ -62,7 +67,7 @@ def evidence_quality(fact, scope):
     if any(str(x) and str(x) in narrower for x in scope.get('excluded_segments',[])):
         issues.append('excluded_local_segment')
     region='全球' if '全球' in context else '中国大陆' if '中国大陆' in context else ''
-    return {'version':VERSION,'requested_focus':source_quality['requested_focus'],'focus_terms':source_quality['focus_terms'],'issues':issues,'segment':boundary,'geography':region,
+    return {'version':VERSION,'requested_focus':requested_focus,'focus_terms':source_quality['focus_terms'],'issues':issues,'segment':boundary,'geography':region,
         'local_scope_only':bool(boundary),'forecast_window':__import__('industry_outlook_quality').forecast_window(fact,scope),'semantic_entailment':'not_evaluated'}
 
 def analysis_boundary_issues(claim, facts, chapter):
@@ -165,11 +170,19 @@ def comparison_markdown(cards, chapter):
 
 def executive_context(plans):
     groups=((4,'市场连续序列与口径'),(6,'份额与竞争机制'),(7,'同条件性能和成本'),(10,'收费及盈利兑现'))
-    missing=[]
+    synthesis = (plans or {}).get(14, (plans or {}).get('14', {})) or {}
+    missing = [row['question'] for row in synthesis.get('content_coverage', [])
+               if row.get('question') and row.get('model_revision_complete') is False]
     for chapter,label in groups:
         plan=(plans or {}).get(chapter,(plans or {}).get(str(chapter),{})) or {}
         rows=plan.get('content_coverage') or []
-        if not rows or any(not row.get('evidence_ids') or row.get('status') in {'missing','background_only','unsupported','contradicted'} for row in rows):
+        unresolved = [row for row in rows if not row.get('evidence_ids')
+                      or row.get('status') in {'missing', 'background_only', 'unsupported', 'contradicted'}]
+        if chapter == 4 and rows:
+            history = next((row for row in rows if 'historical_series_available' in row), None)
+            if history and history.get('historical_series_available') and history.get('cagr_available') and history not in unresolved:
+                label = '其他市场统计口径与增长依据'
+        if not rows or unresolved:
             missing.append(label)
     uncertainty='关键不确定性：'+('、'.join(missing[:3])+'尚待核验。' if missing else '当前判断的证据支持、统计口径与成立条件仍需人工确认。')
     priority='优先核验：'+('先核对'+missing[0]+'，再检查各章推论是否与原文一致。' if missing else '复核原文与跨章判断，按第16章完成条件逐项确认。')
@@ -190,9 +203,17 @@ def summary_candidates(report,payload,plans,claims):
     rows=[row for row in rows if all(eid in by_id and statement_lineage_present(by_id[eid],sections.get(row['chapter'],''),{'facts':facts},row['chapter']) for eid in row['evidence_ids'])]
     from industry_outlook_quality import finding_key
     result=[];seen=set()
+    summary_refs = set()
     for claim in claims:
         key=finding_key(claim)
-        if key and key not in seen:result.append(claim);seen.add(key)
+        refs = set(claim.get('evidence_ids') or [])
+        if (claim.get('question') == '总体判断及成立条件' and len(refs) > 1 and refs <= summary_refs
+                and re.search(r'敏感领域.*选型|开放场景.*平台', claim.get('text') or '')):
+            continue
+        if key and key not in seen:
+            result.append(claim)
+            seen.add(key)
+            summary_refs.update(refs)
     for row in rows:
         key=finding_key(row)
         if key and key not in seen:
@@ -203,9 +224,31 @@ def summary_candidates(report,payload,plans,claims):
         q=str(c.get('question') or '')
         chapter=c.get('chapter') or c.get('reused_from_chapter')
         if chapter in {3,6,7,10,11}:return {3:'policy',6:'competition',7:'tech',10:'business',11:'outlook'}[chapter]
+        if chapter == 4:
+            return 'outlook' if re.search(r'预测|情景|未来', q) else 'market'
         for key,pattern in (('outlook',r'预测|前景|情景|触发|未来'),('market',r'市场|增长|规模'),('business',r'商业|盈利|收费'),('tech',r'技术|路线|部署'),('competition',r'竞争|份额'),('policy',r'政策|义务|监管')):
             if re.search(pattern,q):return key
         return 'chapter_'+str(c.get('chapter') or c.get('reused_from_chapter') or q)
+    history = [c for c in result if c.get('question') == '近三至五年历史序列与CAGR'
+               and (c.get('chapter') or c.get('reused_from_chapter')) == 4]
+    same_definition_history = []
+    for row in result:
+        if row.get('chapter') != 4 or row.get('question') != '规模、期间和统计口径':
+            continue
+        measures = [(by_id[eid].get('numeric_context') or {}) for eid in row['evidence_ids'] if eid in by_id]
+        periods = {m.get('period') for m in measures}
+        if (len(periods) > 1 and all(re.fullmatch(r'20\d{2}',p or '') for p in periods)
+                and all(m.get('is_forecast') is False and m.get('metric') == '市场规模' for m in measures)
+                and len({(m.get('definition'),m.get('unit'),m.get('geography')) for m in measures}) == 1):
+            same_definition_history.append((max(periods), row))
+    if same_definition_history:
+        lead = max(same_definition_history, key=lambda item: item[0])[1]
+        result = [lead, *(c for c in result if c is not lead)]
+    elif history:
+        # Prefer the reviewed closing years and interval CAGR when that claim
+        # is still visible in the underlying chapter.
+        lead = max(history, key=lambda c: '复合年增长率' in c.get('text', ''))
+        result = [lead, *(c for c in result if c not in history)]
     first=[];remaining=[];topics=set()
     for c in result:
         key=topic(c)

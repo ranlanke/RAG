@@ -10,8 +10,12 @@ from .report_style import REPORT_CHAPTER_HEADING_RE, REFERENCE_REPORT_STYLE, ens
 
 from .industry_template import INDUSTRY_REPORT_OUTLINE
 try:
+    from ..industry_fact_contracts import (NO_INTERNAL_PROSE, STATISTICAL_SCOPE_GUIDANCE, STATISTICAL_SCOPE_REVIEW,
+                                          has_internal_prompt_leakage, sanitize_internal_leakage)
     from ..industry_research import package_risk_evidence, bounded_package, mark_unverified_numbers, summary_package, summary_length, claim_semantic_issues, risk_fact_text
 except ImportError:
+    from industry_fact_contracts import (NO_INTERNAL_PROSE, STATISTICAL_SCOPE_GUIDANCE, STATISTICAL_SCOPE_REVIEW,
+                                        has_internal_prompt_leakage, sanitize_internal_leakage)
     from industry_research import package_risk_evidence, bounded_package, mark_unverified_numbers, summary_package, summary_length, claim_semantic_issues, risk_fact_text
 
 INDUSTRY_SECTION_STRUCTURES = {
@@ -123,7 +127,7 @@ class IndustryReportAgent:
             for k, section in recovery.get('industry_generated_sections', {}).items():
                 index = int(k)
                 if index not in retry_chapters | {1,14,15,16}:
-                    sections_by_index[index] = section
+                    sections_by_index[index] = sanitize_internal_leakage(section)
                     section_packages[index] = recovery['industry_section_packages'][index]
                     section_fact_counts[index] = len(json.loads(section_packages[index]).get('facts', []))
             # Preserve every old valid premise in chapters being repaired;
@@ -142,10 +146,74 @@ class IndustryReportAgent:
             from industry_research_stages import plan_questions
             project.industry_question_order, project.industry_question_planning = plan_questions(
                 {i: json.loads(p) for i, p in section_packages.items()}, project, invoke, emit, trace_emit)
+        if project.industry_question_jobs_enabled:
+            from industry_findings import evidence_chapter_owners
+            owners = evidence_chapter_owners(section_packages)
+            for index in range(2, 14):
+                package = json.loads(section_packages[index])
+                shared = {f['evidence_id']: owners[f['evidence_id']] for f in package.get('facts', [])
+                          if f.get('evidence_id') in owners and owners[f['evidence_id']] != index}
+                if shared:
+                    package['shared_evidence_owners'] = shared
+                    section_packages[index] = json.dumps(package, ensure_ascii=False)
 
         # Chapter 9: when capital_market is "none", skip the model call.
         industry_scope = getattr(project, "industry_scope", {}) or {}
         capital_market = str(industry_scope.get("capital_market") or "")
+        from industry_visuals import MARKER, enrich_chapter_visuals
+
+        previous_receipts = getattr(project, 'industry_visual_receipts', {}) or {}
+        project.industry_visual_receipts = {}
+        visualized_sections = {}
+        visual_assets = {}
+
+        def enrich_section(index, section):
+            if not 2 <= index <= 13 or index not in section_packages:
+                return section
+            if visualized_sections.get(index) == section:
+                return section
+
+            def save_asset(name, data):
+                key = (index, name)
+                if key not in visual_assets or visual_assets[key][0] != data:
+                    custom = getattr(project, 'industry_visual_save_asset', None)
+                    if callable(custom):
+                        asset = custom(name, data)
+                    else:
+                        project_id = getattr(project, 'id', None)
+                        if project_id is None:
+                            return None
+                        from research_store import research_store
+
+                        asset = research_store.put_bytes(
+                            f'projects/{project_id}/industry_visuals/ch{index}_{name}.png', data, 'image/png')
+                    if asset:
+                        visual_assets[key] = (data, asset)
+                    return asset
+                return visual_assets[key][1]
+
+            try:
+                body, receipt = enrich_chapter_visuals(
+                    index, section, json.loads(section_packages[index]),
+                    save_asset if callable(getattr(project, 'industry_visual_save_asset', None))
+                    or getattr(project, 'id', None) is not None else None, industry_scope)
+                retained = previous_receipts.get(index)
+                if MARKER in section and retained and retained.get('status') == 'rendered':
+                    entries = [entry for entry in retained.get('visuals', []) if entry.get('status') == 'rendered']
+                    keys = [entry['asset_key'] for entry in entries if entry.get('asset_key')]
+                    refs = {eid for entry in entries for eid in entry.get('evidence_ids', [])}
+                    if all(f']({key})' in section for key in keys) and all(f'[{eid}]' in section for eid in refs):
+                        receipt = retained
+                body = sanitize_internal_leakage(body)
+            except Exception:
+                body = section
+                receipt = {'chapter': index, 'status': 'fallback_to_text', 'visuals': [{
+                    'type': 'chapter', 'status': 'fallback_to_text', 'reason': 'visual_planning_failed',
+                    'asset_key': None, 'evidence_ids': []}]}
+            project.industry_visual_receipts[index] = receipt
+            visualized_sections[index] = body
+            return body
+
         from industry_delivery import risk_status_section, tasks_section, finalize_synthesis
         sections_by_index[14] = risk_status_section(risk, industry_scope, self.outline[13][0])
         sections_by_index[16] = tasks_section([], self.outline[15][0])
@@ -178,7 +246,7 @@ class IndustryReportAgent:
         from industry_checkpoint import save_chapter, restore_chapters
         if not recovery:
             restored = restore_chapters(project, cleaned_json, risk_json, section_packages)
-            sections_by_index.update(restored)
+            sections_by_index.update({i: sanitize_internal_leakage(section) for i, section in restored.items()})
             if restored:
                 emit(trace_emit, "report", "industry_checkpoint", "已复用相同输入的章节检查点",
                      "chapters=" + ",".join(str(i) for i in sorted(restored)) + "；仍需本轮支持复核", status="done")
@@ -222,7 +290,9 @@ class IndustryReportAgent:
                     package = json.loads(section_packages[index])
                     section = mark_unverified_numbers(self._fallback_section(package, index, section_title), package.get('facts', []))
                     project.industry_report_degradations.append({'chapter': index, 'message': f'第{index}章写作异常，保留来源事实摘录；需人工复核。'})
+                section = sanitize_internal_leakage(section)
                 if section.strip():
+                    section = enrich_section(index, section)
                     sections_by_index[index] = section
                     try:
                         save_chapter(project, cleaned_json, risk_json, index, section,
@@ -240,8 +310,8 @@ class IndustryReportAgent:
             sections_by_index.pop(16, None)
             if project.industry_statement_mode:
                 self._review_statement_claims(project, payload, section_packages, sections_by_index, invoke, emit, trace_emit)
-            project.industry_generated_sections = dict(sections_by_index)
-            return '\n\n'.join(sections_by_index[i] for i in sorted(sections_by_index)) or '章节研究阶段：尚无可用正文。'
+            project.industry_generated_sections = {i: enrich_section(i, sanitize_internal_leakage(s)) for i, s in sections_by_index.items()}
+            return '\n\n'.join(project.industry_generated_sections[i] for i in sorted(sections_by_index)) or '章节研究阶段：尚无可用正文。'
         if project.industry_statement_mode:
             defer_synthesis = recovery and getattr(project,'industry_recovery_plan',{}).get('defer_synthesis')
             if defer_synthesis:
@@ -256,6 +326,7 @@ class IndustryReportAgent:
                 self._preserve_supported_synthesis(project,payload,section_packages,sections_by_index,recovery)
         # Capture structured sections before summary/editor rendering; a bounded
         # recovery pass can reuse unaffected chapters without calling them again.
+        sections_by_index = {i: enrich_section(i, sanitize_internal_leakage(s)) for i, s in sections_by_index.items()}
         project.industry_generated_sections = dict(sections_by_index)
         summary_title, summary_requirements = self.outline[0]
         # Only cited, budgeted cards enter the summary and its chapter digest.
@@ -281,7 +352,7 @@ class IndustryReportAgent:
         final, tasks = finalize_synthesis(final, payload, risk, project.industry_report_degradations, industry_scope,
                                          getattr(project, 'industry_statement_plans', {}))
         project.industry_verification_tasks = tasks
-        final = ensure_delivery_sections(project, final, self.report_kind)
+        final = sanitize_internal_leakage(ensure_delivery_sections(project, final, self.report_kind))
         from .industry_template import validate_report_template
         validation = validate_report_template(final, getattr(project, 'industry_statement_plans', {}), industry_scope)
         if not validation['structure_passed']:
@@ -363,6 +434,7 @@ class IndustryReportAgent:
             prompt += '\n资本市场模块未启用：不要将投融资、估值或二级市场缺失列为本次研究缺口、风险或必做补采任务。\n'
         if index == 15:
             return "## 15. 信息来源\n\n来源索引由系统根据章节证据生成。"
+        prompt += "\n" + STATISTICAL_SCOPE_GUIDANCE + NO_INTERNAL_PROSE
         prompt += "\n每个关键事实和数值后必须引用本章输入的 E-证据编号；不得引用未提供的编号。无评分证据时第14章返回待核验，不能补造评分。\n"
         answer = invoke(f"{self.report_kind}章节 Agent - {section_title}", prompt, trace_emit)
         if answer.strip():
@@ -398,15 +470,27 @@ class IndustryReportAgent:
         from industry_chapter_batches import plan_batches, generate_batches
         from industry_question_generation import CHAPTERS, generate_questions
         question_jobs = getattr(project, 'industry_question_jobs_enabled', False) and index in CHAPTERS
+
+        def invoke_scoped_writer(role, prompt, trace):
+            if not role.startswith(('行业报告质量编辑', '行业报告局部修订写作者')):
+                prompt = STATISTICAL_SCOPE_GUIDANCE + NO_INTERNAL_PROSE + '\n' + prompt
+            return invoke(role, prompt, trace)
+
         batches = [] if question_jobs else plan_batches(admitted, index)
         batch_result = None
-        if index == 1 or not facts:
+        from industry_analysis import selected_session_comparison
+        session_claim = selected_session_comparison(admitted) if question_jobs and index == 9 and facts else None
+        if session_claim:
+            ids = session_claim['evidence_ids']
+            proposed_analyses = [session_claim]
+            plan_valid = True
+        elif index == 1 or not facts:
             ids = [f['evidence_id'] for f in facts[:5]]
         else:
             if question_jobs:
                 retry_questions = [t['question'] for t in getattr(project, 'industry_recovery_plan', {}).get('tasks', [])
-                                   if t['chapter'] == index] if recovery else None
-                batch_result = generate_questions(admitted, index, title, invoke, emit, trace_emit,
+                                   if t['chapter'] == index and t.get('action') != 'retry_support'] if recovery else None
+                batch_result = generate_questions(admitted, index, title, invoke_scoped_writer, emit, trace_emit,
                     question_order=getattr(project, 'industry_question_order', {}).get(index),
                     retry_questions=retry_questions, retry_deadline=getattr(project, 'industry_recovery_deadline', None),
                     retry_tasks=getattr(project, 'industry_recovery_plan', {}).get('tasks'),
@@ -498,7 +582,7 @@ class IndustryReportAgent:
             analysis_repair = {'attempted': False, 'reason': 'independent_question_budget_no_implicit_retry'}
         else:
             analyses, analysis_rejections, analysis_repair = repair_analyses(
-                project, admitted, index, ids, analyses, analysis_rejections, invoke, emit, trace_emit,
+                project, admitted, index, ids, analyses, analysis_rejections, invoke_scoped_writer, emit, trace_emit,
                 f'{self.report_kind}章节分析局部修复 Agent - {title}')
         if question_jobs and not analyses:
             from industry_draft_policy import source_observations
@@ -512,7 +596,8 @@ class IndustryReportAgent:
             plans[index] = {'version': PLAN_VERSION, 'evidence_ids': ids, 'model_attempts': attempts,
                             'fallback': bool(attempts and not plan_valid), 'semantic_status': 'not_evaluated',
                             'analysis_method': ('source_observation_pending_revision' if analyses and all(c.get('source_observation_only') for c in analyses)
-                                else 'evidence_bounded_model_analysis' if analyses else 'deterministic_evidence_operations'),
+                                else 'deterministic_evidence_operations' if session_claim or not analyses
+                                else 'evidence_bounded_model_analysis'),
                             'analysis_claims': analyses, 'analysis_rejections': analysis_rejections,
                             **({'generation_history': previous_plan.get('generation_history',[]) + [{
                                 'round':batch_result['diagnostic'].get('recovery_attempt',0),
@@ -543,20 +628,27 @@ class IndustryReportAgent:
 
     def _write_synthesis(self, project, payload, packages, sections, scope, invoke, emit, trace_emit):
         """One bounded cross-chapter synthesis, never a rewrite of risk scores."""
-        from industry_briefing import synthesis_package, bind_plan, reuse_chapter_judgments
+        from industry_briefing import synthesis_package, bind_plan, grounded_synthesis_candidates, reuse_chapter_judgments
         from industry_fact_contracts import plan_prompt, parse_chapter_response, validate_analyses, render_plan, PLAN_VERSION
         from industry_reasoning import question_ledger
-        package = synthesis_package(packages, sections, scope, project.industry_statement_plans)
+        package = synthesis_package(packages, sections, scope, project.industry_statement_plans,
+                                    current_facts=payload.get('facts', []))
         packages[14] = json.dumps(package, ensure_ascii=False)
         ids = [f['evidence_id'] for f in package['facts']]
-        claims, rejected, error, attempts = [], [], '', 0
+        bounded, rejected = validate_analyses(grounded_synthesis_candidates(package), package, 14, ids)
+        claims, error, attempts = bounded, '', 0
         if ids:
             emit(trace_emit, 'report', self.trace_agent, '综合已完成章节，形成阶段性判断', f'facts={len(ids)}', status='running')
             try:
                 attempts = 1
                 raw = invoke('行业阶段性综合 Agent', plan_prompt(package, 14), trace_emit)
-                ids, proposed = parse_chapter_response(raw, package, 14)
-                claims, rejected = validate_analyses(proposed, package, 14, ids)
+                chosen, proposed = parse_chapter_response(raw, package, 14)
+                claimed_questions = {c['question'] for c in bounded}
+                ids = list(dict.fromkeys([eid for c in bounded for eid in c['evidence_ids']] + chosen))
+                draft, issues = validate_analyses([c for c in proposed if c.get('question') not in claimed_questions],
+                                                  package, 14, ids)
+                claims = (bounded + draft)[:5]
+                rejected += issues
             except Exception as exc:
                 error = type(exc).__name__
         reused = False
@@ -600,10 +692,13 @@ class IndustryReportAgent:
         previous_cards = {f['evidence_id']:f for p in (recovery or {}).get('industry_section_packages',{}).values()
                           for f in (json.loads(p) if isinstance(p,str) else p).get('facts',[])}
         current_cards = {f['evidence_id']:f for f in payload.get('facts',[])}
-        final_review = getattr(project,'industry_recovery_plan',{}).get('finalize_synthesis')
+        review_plan = getattr(project, 'industry_recovery_plan', {}) or {}
+        final_review = review_plan.get('finalize_synthesis')
+        retry_support = {(t['chapter'], t['question']) for t in review_plan.get('tasks', [])}
         preserved = {c['claim_id']: previous_reviews[c['claim_id']] for c in claims
                      if (previous_reviews.get(c['claim_id'], {}).get('status') == 'supported' or
-                         (not final_review and previous_reviews.get(c['claim_id'],{}).get('status') in {'uncertain','not_evaluated'}))
+                         (not final_review and (c['chapter'], c['question']) not in retry_support
+                          and previous_reviews.get(c['claim_id'],{}).get('status') in {'uncertain','not_evaluated'}))
                      and previous_claims.get(c['claim_id'],{}).get('conclusion') == c.get('conclusion')
                      and same_premises(c,previous_cards,current_cards)}
         for c in claims:
@@ -613,15 +708,22 @@ class IndustryReportAgent:
         from industry_quality import enrich_peer_context
         enriched = enrich_peer_context(claims)
         review_claims = [c for c in enriched if c['claim_id'] not in preserved]
+
+        def review_invoke(role, prompt):
+            guidance = (STATISTICAL_SCOPE_REVIEW + NO_INTERNAL_PROSE
+                        + '支持复核卡片的 identity 含来源标题及已定位的范围信息。'
+                        + '范围错误或泄漏须判contradicted或unsupported；仅部分成立时判partial，只保留独立合规的原句。')
+            return invoke(role, guidance + '\n' + prompt, trace_emit)
+
         if os.getenv('INDUSTRY_CLAIM_REVIEW_ENABLED', 'true').lower() in {'0', 'false', 'no', 'off'}:
             review = {'attempts': 0, 'reviews': {}, 'status': 'disabled', 'human_review_required': True}
         elif getattr(project, 'industry_question_jobs_enabled', False):
             from industry_research_stages import review_in_groups
             review = review_in_groups(review_claims, payload.get('facts', []),
-                lambda prompt: invoke('行业分组支持复核 Agent', prompt, trace_emit))
+                lambda prompt: review_invoke('行业分组支持复核 Agent', prompt))
         else:
             review = run_support_review(review_claims, payload.get('facts', []),
-                lambda prompt: invoke('行业结论支持复核 Agent', prompt, trace_emit))
+                lambda prompt: review_invoke('行业结论支持复核 Agent', prompt))
         if preserved:
             review.setdefault('reviews', {}).update(preserved)
             review['reused_supported_claim_ids'] = [k for k,v in preserved.items() if v.get('status')=='supported']
@@ -634,7 +736,7 @@ class IndustryReportAgent:
             # Original verdicts are audit data and are not sent to the second reader.
             project.industry_independent_review = {'attempted':True}
             checked = run_support_review(vague[:5], payload.get('facts',[]),
-                lambda prompt: invoke('行业分组支持复核 Agent', prompt, trace_emit), max_chars=9000, max_claims=5)
+                lambda prompt: review_invoke('行业分组支持复核 Agent', prompt), max_chars=9000, max_claims=5)
             review['attempts'] += checked.get('attempts', 0)
             review['max_requests'] = review.get('max_requests', 0) + 1
             project.industry_independent_review = {'attempted':True, 'initial_reviews':{
@@ -700,7 +802,8 @@ class IndustryReportAgent:
             current_revision_state(plan)
             if chapter != 14 or not kept:
                 plan['analysis_method'] = ('source_observation_pending_revision' if kept and all(c.get('source_observation_only') for c in kept)
-                    else 'evidence_bounded_model_analysis' if kept else 'deterministic_evidence_operations')
+                    else 'deterministic_evidence_operations' if not kept or plan.get('analysis_method') == 'deterministic_evidence_operations'
+                    else 'evidence_bounded_model_analysis')
             from industry_reader import analysis_balance
             plan['reader_balance'] = analysis_balance(package, chapter, plan['evidence_ids'], kept)
             sections[chapter] = render_plan(package, chapter, self.outline[chapter-1][0], plan['evidence_ids'], kept, plan['question_ledger'])
@@ -711,6 +814,10 @@ class IndustryReportAgent:
                     note['analysis_rejections'] = plan['active_analysis_rejections']
                     if any(r.get('support_review') for r in plan['active_analysis_rejections']):
                         note['message'] = f'第{chapter}章部分判断未通过结论支持复核，已保留有效来源与可保留分析；需核对适用范围和推理。'
+                    elif (plan['content_coverage'] and all(q.get('model_revision_complete') for q in plan['content_coverage'])
+                          and kept and all(c.get('support_review', {}).get('status') == 'supported'
+                                           and c.get('support_review', {}).get('answer_quality') == 'answered' for c in kept)):
+                        note['message'] = f'第{chapter}章保留的判断已通过证据支持复核，待完成逐章验收。'
         # Coverage describes current retained statements, not every historical
         # parent or draft that was sent for review during recovery.
         current_claims=[{**c,'chapter':chapter,'claim_id':claim_id(c,chapter)}
@@ -820,6 +927,8 @@ class IndustryReportAgent:
             reasons.append('missing_citation')
         if ids - allowed:
             reasons.append('invalid_citation')
+        if has_internal_prompt_leakage(section):
+            reasons.append('internal_prompt_leakage')
         if index == 1 and summary_length(section) > 600:
             reasons.append('summary_too_long')
         if index != 1 and re.search(r'(?m)^###\s*(?:摘要|行业基础定义与产业链全景)\s*$',section):
@@ -848,7 +957,8 @@ class IndustryReportAgent:
                       '只输出本章；不能新增数字或证据编号。预测值须在同一分句保留预计/预测标记；'
                       '多卡片或同一发布方不等于独立来源，禁止无据声称多源一致。'
                       '保留同比/环比/CAGR的原指标，不按报告截止日更新旧统计；删除由计费观点推导的强制投资门槛及由宏观数量推导的商业确定性。'
-                      '\n校验原因：' + ','.join(initial_reasons) + '\n证据：' + json.dumps(repair_package, ensure_ascii=False)
+                      + STATISTICAL_SCOPE_REVIEW + NO_INTERNAL_PROSE
+                      + '\n校验原因：' + ','.join(initial_reasons) + '\n证据：' + json.dumps(repair_package, ensure_ascii=False)
                       + '\n待修复章节：\n' + section[:8000])
             if index == 1:
                 prompt += '\n摘要压缩至450字以内，最多5项发现，保留来源编号和数值待核验提示。禁止表格和章节复述。'
@@ -886,7 +996,8 @@ class IndustryReportAgent:
                         'growth_benchmark_missing':'增速比较缺少基准','allocation_inference_unsupported':'投入错配推断缺证',
                         'integration_inference_unsupported':'产业整合推断缺证','commercial_certainty_unsupported':'商业确定性推断缺证',
                         'statistic_asof_rebased':'历史统计被更新到截止日','rate_unit_conflict':'增长率单位错误'})
-                    labels.update({'publisher_attribution_unsupported':'发布机构归属缺证','roadmap_as_current_state':'历史目标误作现状'})
+                    labels.update({'publisher_attribution_unsupported':'发布机构归属缺证','roadmap_as_current_state':'历史目标误作现状',
+                                   'internal_prompt_leakage':'正文含内部字段或系统标记'})
                     explanation = '、'.join(labels.get(reason, reason) for reason in repair_reasons)
                     degradations.append({'chapter': index, 'initial_validation_reasons': initial_reasons,
                         'repair_validation_reasons': repair_reasons,

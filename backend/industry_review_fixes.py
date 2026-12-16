@@ -41,7 +41,7 @@ def directive_primary(fact, source_text):
         return False
     quote = str(fact.get('evidence_quote') or fact.get('fact') or '')
     structure = re.search(r'(?:^|\n)\s*(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十]+[）)]|\d+[.、．])', body)
-    obligation = re.search(r'应当|不得|确保|明确.{0,12}权限|建立|加强|完善|推动|促进', quote)
+    obligation = re.search(r'应当|不得|确保|明确.{0,12}权限|建立|加强|完善|推动|促进|须在.{0,14}(?:检测|验证)|由.{2,36}确定开放场景.{0,45}实行备案', quote)
     return bool(structure and obligation)
 
 

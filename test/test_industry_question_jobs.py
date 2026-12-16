@@ -191,7 +191,7 @@ def test_review_groups_keep_success_when_other_group_times_out():
     def invoke(prompt):
         calls.append(prompt)
         if len(calls)==2:raise IndustryModelOutputError('model_request_timeout')
-        packet=json.loads(prompt.split('\n',1)[1].split('\n本组',1)[0])
+        packet, _ = json.JSONDecoder().raw_decode(prompt.split('\n', 1)[1])
         return json.dumps({'packet_fingerprint':packet['packet_fingerprint'],'reviews':[
             {'claim_id':c['claim_id'],'status':'supported','reason':'所引原文与本条判断的主体和内容一致。',
              'quotes':[{'evidence_id':eid,'quote':packet['cards'][eid]['statement'][:35]} for eid in c['evidence_ids']]}

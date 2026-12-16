@@ -53,6 +53,7 @@ STYLES_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   <w:style w:type="paragraph" w:styleId="PersonEvidenceLabel"><w:name w:val="Person Evidence Label"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="0" w:after="60" w:line="276" w:lineRule="auto"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="IndustryFinding"><w:name w:val="Industry Finding"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:fill="EFF5FA"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="365F7C"/></w:pBdr><w:ind w:left="180" w:right="120"/><w:spacing w:before="120" w:after="140" w:line="300" w:lineRule="auto"/></w:pPr><w:rPr><w:color w:val="17364D"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="IndustryCaption"><w:name w:val="Industry Caption"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:color w:val="64748B"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="34"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:after="240"/></w:pPr><w:rPr><w:color w:val="64748B"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="20"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="ReportTitle"><w:name w:val="Report Title"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="111827"/><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei"/><w:sz w:val="34"/></w:rPr></w:style>
@@ -249,12 +250,17 @@ def _table(
             weights = [14, 16, 17, 25, 7, 21]
         elif headers == ['风险维度', '评估状态', '模型分值', '风险等级', '判断依据或未评分原因', '证据编号']:
             weights = [17, 12, 10, 10, 34, 17]
+        elif headers == ['优先级', '核验事项', '下一步与完成条件']:
+            weights = [10, 23, 67]
         elif headers == ['比较方向', '原文信息', '适用边界']:
             weights = [17, 58, 25]
         elif headers == ['上游', '中游', '下游']:
             weights = [1, 1, 1]
         elif headers == ['期间与数值性质', '来源列示值', '分别保留的统计口径与出处']:
             weights = [20, 30, 50]
+        elif industry and headers in (['事件或指标', '材料列示', '来源编号'],
+                                      ['筛选维度', '已披露的业务信号', '来源编号']):
+            weights = [18, 55, 27]
         elif industry_source:
             weights = [26, 44, 30]
         elif width == 3 and any('定位' in h for h in headers):
@@ -301,13 +307,13 @@ def _table(
         row_props = '<w:tblHeader/>' if ridx == 0 else ''
         if (company or person) and max((len(_clean_inline_markdown(str(cell))) for cell in row), default=0) <= 160:
             row_props += '<w:cantSplit/>'
-        elif industry and rows[0] in (
-                ['优先级','核验事项','下一步与完成条件'], ['优先级','本轮待解决问题','完成条件']
-                ) and max((len(_clean_inline_markdown(str(cell))) for cell in row), default=0) <= 400:
-            # Compact industry tasks fit on one page; keep their links and
-            # completion criteria with the same row. Long source tables retain
-            # the existing split behavior; company/person exports are unchanged.
-            row_props += '<w:cantSplit/>'
+        elif industry:
+            task_table = rows[0] in (
+                ['优先级','核验事项','下一步与完成条件'], ['优先级','本轮待解决问题','完成条件'])
+            max_cell_chars = 400 if task_table else 240
+            # Keep ordinary industry rows intact so the subject and citations stay on the same page.
+            if ridx == 0 or max((len(_clean_inline_markdown(str(cell))) for cell in row), default=0) <= max_cell_chars:
+                row_props += '<w:cantSplit/>'
         elif not company and not person and (ridx == 0 or max((len(str(cell)) for cell in row), default=0) <= 80):
             row_props += '<w:cantSplit/>'
         xml.append('<w:tr>' + ('<w:trPr>' + row_props + '</w:trPr>' if row_props else ''))
@@ -424,13 +430,23 @@ def _image_payload(target: str) -> tuple[bytes, str] | None:
     return None
 
 
-def _image_drawing(rid: str, alt: str, width_inches: float = 5.8) -> str:
-    cx = int(width_inches * 914400)
-    cy = int(width_inches * 0.68 * 914400)
+def _image_drawing(rid: str, alt: str, data: bytes, *, keep_next: bool = False) -> str:
+    aspect_ratio = 0.68
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(data)) as image:
+            aspect_ratio = image.height / image.width
+    except Exception:
+        pass
+    width_inches = min(5.8, 6.8 / aspect_ratio)
+    cx = max(1, int(width_inches * 914400))
+    cy = max(1, int(min(6.8, width_inches * aspect_ratio) * 914400))
     doc_id = int(re.sub(r"\D", "", rid) or "1")
     alt = _esc(alt or "image")
+    keep_xml = '<w:keepNext/>' if keep_next else ''
     return f"""
-<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="120"/></w:pPr><w:r><w:drawing>
+<w:p><w:pPr>{keep_xml}<w:spacing w:before="120" w:after="120"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>
 <wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0">
   <wp:extent cx="{cx}" cy="{cy}"/>
   <wp:docPr id="{doc_id}" name="{alt}" descr="{alt}"/>
@@ -579,6 +595,7 @@ def markdown_to_docx_bytes(
     research_subject: str = '',
 ) -> bytes:
     lines = (markdown or "").replace("\r\n", "\n").split("\n")
+    industry_document = document_kind.startswith('industry_')
     company_claim_index = bool(re.search(r"(?m)^##\s*13[.、．]\s*信息来源（自动生成审计索引）", markdown or ""))
     person_claim_index = bool(re.search(r"(?m)^##\s*14[.、．]\s*信息来源（正文实际引用索引）", markdown or ""))
     indexed_evidence_ids = sorted(set(
@@ -659,6 +676,9 @@ def markdown_to_docx_bytes(
         if not line:
             i += 1
             continue
+        if industry_document and line == '<!-- optional-visual -->':
+            i += 1
+            continue
         if re.fullmatch(r"[-*_]{3,}", line):
             i += 1
             continue
@@ -676,9 +696,11 @@ def markdown_to_docx_bytes(
                 content_type_defaults[ext] = mime
                 previous=next((value.strip() for value in reversed(lines[:i]) if value.strip()),'')
                 has_caption=(company_claim_index or person_claim_index) and bool(re.match(r'^#{2,6}\s+',previous)) and _clean_inline_markdown(re.sub(r'^#{2,6}\s+','',previous))==alt
-                if not has_caption:
+                if not industry_document and not has_caption:
                     body.append(_paragraph(alt, style="SectionHeading", evidence_bookmarks=evidence_bookmarks, keep_next=company_claim_index or person_claim_index))
-                body.append(_image_drawing(rid, alt))
+                body.append(_image_drawing(rid, alt, data, keep_next=industry_document))
+                if industry_document:
+                    body.append(_paragraph(alt, style='IndustryCaption', keep_lines=True))
             else:
                 body.append(_paragraph(f"{alt}：{image.group(2)}", evidence_bookmarks=evidence_bookmarks))
             i += 1
@@ -738,8 +760,9 @@ def markdown_to_docx_bytes(
             continue
         following=next((value.strip() for value in lines[i+1:] if value.strip()),'')
         preface=(company_claim_index or document_kind.startswith('industry_')) and (following.startswith('|') or (len(line)<=120 and line.endswith(('：',':')) and following.startswith(('- ','* '))))
+        finding_preface = document_kind == 'industry_report' and current_chapter == 14 and following.startswith('> **')
         body.append(_paragraph(line, hyperlink_id=hyperlink_id, evidence_bookmarks=evidence_bookmarks,
-                               keep_lines=company_claim_index,keep_next=preface))
+                               keep_lines=company_claim_index, keep_next=preface or finding_preface))
         i += 1
 
     document_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

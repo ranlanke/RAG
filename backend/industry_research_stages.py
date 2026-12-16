@@ -163,7 +163,7 @@ def select_evidence(package, chapter, order, invoke, emit, trace_emit):
     return selected, diagnostic
 
 
-def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_requests=None):
+def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_requests=None, group_size=5):
     """Cover all groups first, then recover failed units within the same budget."""
     from collections import Counter, defaultdict, deque
     from industry_reasoning import (_balanced_claims, run_support_review, REVIEW_STATES,
@@ -187,14 +187,15 @@ def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_req
     max_requests = configured_requests if max_requests is None else max(1, min(configured_requests, max_requests))
     format_retries = setting('INDUSTRY_REVIEW_FORMAT_RETRIES', 1, 2)
     execution_retries = setting('INDUSTRY_REVIEW_EXECUTION_RETRIES', 1, 2)
-    selected = [{k:v for k,v in c.items() if k in fields} for c in ordered[:max_requests*5]]
+    capacity = max_requests * group_size
+    selected = [{k:v for k,v in c.items() if k in fields} for c in ordered[:capacity]]
     result = {'version': VERSION, 'mode': 'isolated_review_groups', 'attempts': 0,
               'max_requests': max_requests, 'shared_timeout_seconds': max_requests*stage_timeout('review'),
               'format_retries_per_group':format_retries, 'execution_retries_per_claim':execution_retries,
               'reviews': {}, 'groups': [],
-              'submitted_claim_ids': [], 'exclusion_reasons': {c['claim_id']:'review_claim_limit' for c in ordered[max_requests*5:]},
+              'submitted_claim_ids': [], 'exclusion_reasons': {c['claim_id']:'review_claim_limit' for c in ordered[capacity:]},
               'duplicate_claim_count': len(claims)-len(unique), 'human_review_required': True}
-    groups = [selected[start:start+5] for start in range(0, len(selected), 5)]
+    groups = [selected[start:start+group_size] for start in range(0, len(selected), group_size)]
     def execute(group, feedback='', *, retry_kind='', delay=0):
         remaining = result['shared_timeout_seconds']-(clock()-started)
         if result['attempts'] >= max_requests or remaining < delay+2:
@@ -208,8 +209,8 @@ def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_req
                 return None
         with request_deadline(time.monotonic()+min(stage_timeout('review'), remaining)):
             part = run_support_review(group, facts, lambda prompt: invoke(prompt+
-                '\n本组最多5项，reason以20至60字说明判断；每项原文摘引12至40字；statement不足12字时引用全文，保留否定与条件。'+feedback),
-                max_chars=9000, max_claims=5)
+                '\n本组最多5项，reason以20至60字说明判断。'+feedback),
+                max_chars=9000, max_claims=group_size)
         part.update(format_retry=retry_kind == 'format', retry_kind=retry_kind,
                     retry_delay_seconds=delay, requested_claim_ids=[c['claim_id'] for c in group])
         result['groups'].append(part)
@@ -228,7 +229,8 @@ def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_req
             break
         execute(group)
     technical = {'invalid_review_json','invalid_review_schema','invalid_review_quote',
-                 'incomplete_supported_references','missing_review_result','duplicate_review_quote'}
+                 'incomplete_supported_references','missing_review_result','duplicate_review_quote',
+                 'stale_packet_fingerprint'}
     transport = {'model_connection_failed','model_request_timeout','model_rate_limited'}
     pending = deque(result['groups'])
     counts = defaultdict(Counter)
@@ -256,7 +258,8 @@ def review_in_groups(claims, facts, invoke, *, clock=None, sleeper=None, max_req
             quote_details = {c['claim_id']:result['reviews'][c['claim_id']]['quote_validation'] for c in failed
                              if result['reviews'].get(c['claim_id'],{}).get('quote_validation')}
             feedback = ('\n本次仅修订上次未取得有效复核格式或原文定位的条目，诊断代码：'+','.join(codes)
-                +'。按本次packet_fingerprint返回完整JSON；编号只能来自本包，quotes逐字复制statement，每个编号只列一条关键摘引。'
+                +'。按本次packet_fingerprint返回完整JSON；编号只能来自本包，每个编号只列一条摘引。'
+                +'允许全文引用的卡片填 ENTIRE_STATEMENT，其他卡片只逐字复制statement中的一段，分类标签和出处说明不能填入quote。'
                 + ('定位诊断：'+json.dumps(quote_details,ensure_ascii=False) if quote_details else '')
                 + '不得借格式修订把不支持判断改成支持；照常独立判断。')
         if not failed:

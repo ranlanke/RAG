@@ -95,10 +95,12 @@ def test_nonmetric_growth_in_risk_reason_cannot_receive_score():
 
 def test_reader_index_uses_authorized_metric_even_for_legacy_model_card():
     card = numeric_card(); card['fact'] = WRONG
+    card['provenance'] = {'locator': {'status': 'verified'}}
     report = f'## 1. 技术路线对比\n推理量101.34 EB [{card["evidence_id"]}]'
     result, _ = append_evidence_index(report, {'facts':[card]}, [('技术路线对比', [])], {1:{'facts':[card]}})
     # The original multi-metric quote stays in the audit card; the reader
     # index must not lend total-volume growth to the inference-volume card.
+    assert '\n\n## 15. 信息来源' in result
     assert WRONG not in result and '101.34EB' in result
     assert '42.86' not in result and '199.48' not in result
     assert card['evidence_quote']==QUOTE

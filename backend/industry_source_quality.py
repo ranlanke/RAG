@@ -14,8 +14,8 @@ def focus_terms(scope):
         if not value or value.casefold() == parent:
             continue
         terms.append(value)
-        if re.search(r'智能体|\bagents?\b|agentic', value, re.I):
-            terms.extend(('智能体', 'agent', 'agents', 'agentic'))
+        if re.search(r'智能[体體]|\bagents?\b|agentic', value, re.I):
+            terms.extend(('智能体', '智能體', 'agent', 'agents', 'agentic'))
     return list(dict.fromkeys(terms))
 
 
@@ -26,10 +26,23 @@ def mentions_focus(text, scope):
                            for t in terms)
 
 
+PERSONIFIED_INTERACTION_RULE = 'https://www.cac.gov.cn/2026-04/10/c_1777558395078289.htm'
+
+
+def personified_interaction_clause(quote, url, scope):
+    # Applicability turns on the service offered, even when the regulation
+    # uses the term 拟人化互动服务 instead of the product label 智能体.
+    if url != PERSONIFIED_INTERACTION_RULE or not re.search(
+            r'智能[体體]|\bagents?\b', str(scope.get('industry_name') or ''), re.I):
+        return False
+    return bool(re.match(r'第二十五条\s*互联网应用商店等应用程序分发平台', quote or ''))
+
+
 def source_qualifications(fact, scope):
     quote = str(fact.get('evidence_quote') or fact.get('fact') or '')
     context = str((fact.get('source_context') or {}).get('text') or quote)
-    focus = 'core' if mentions_focus(context, scope) else 'background'
+    focus = 'core' if (mentions_focus(context, scope)
+                       or personified_interaction_clause(quote, fact.get('source_url'), scope)) else 'background'
     issues = []
     path = urlparse(str(fact.get('source_url') or '')).path
     n = fact.get('numeric_context') or {}
@@ -113,12 +126,15 @@ def analysis_issues(claim, facts, chapter):
 
 def prioritize_source_cards(cards, scope):
     """Reserve focus and still-current outlook before each source's ten-card cap."""
+    from industry_fact_contracts import completed_capital_event
     cutoff = str((scope or {}).get('as_of_date') or '')[:4]
     def rank(card):
         text = str(card.get('evidence_quote') or '')
         future = bool(cutoff.isdigit() and any(int(y) > int(cutoff) for y in re.findall(r'20\d{2}', text))
                       and re.search(r'预测|预计|展望|将|增至|增长至|forecast', text, re.I))
-        return (mentions_focus(text, scope), future, bool(re.search(r'CR[345]|集中度|付费|任务成功率|调用成本|工具权限', text, re.I)))
+        financing = card.get('module') == '投融资与资本市场' and completed_capital_event(text)
+        return (financing, mentions_focus(text, scope), future,
+                bool(re.search(r'CR[345]|集中度|付费|任务成功率|调用成本|工具权限', text, re.I)))
     return sorted(cards, key=rank, reverse=True)
 
 

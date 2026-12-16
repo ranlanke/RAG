@@ -14,6 +14,10 @@ def question_writing_profile(facts, question):
     n = len(statements)
     tier = 'rich' if n>=4 and len(documents)>=2 else 'standard' if n>=2 else 'sparse'
     low,high = {'rich':(220,380),'standard':(160,300),'sparse':(80,180)}[tier]
+    if question == '指定企业原始披露':
+        return {'material_tier':tier, 'distinct_premises':n, 'target_analysis_characters':[25,60],
+                'finding_guidance':'结论一次写明三家在同一业务维度的区别；分析只给一条有证据边界的选型含义。',
+                'targets_are_guidance_not_permission_to_invent':True}
     return {'material_tier':tier,'distinct_premises':n,
         'target_analysis_characters':[low,high],
         'finding_guidance':'用1至3句说明判断、依据及必要限制；单点发现不扩写成多段材料解释。',

@@ -20,13 +20,39 @@ def binding(project, cleaned, risk):
 
 def prefix(project, key):
     pid = getattr(project, 'id', None)
-    return f'projects/{pid}/industry_chapter_checkpoints/{key}' if type(pid) is int and pid > 0 else ''
+    return f'projects/{pid}/industry_chapter_checkpoints/{key[:16]}' if type(pid) is int and pid > 0 else ''
+
+def checkpoint_folders(project, key):
+    folder = prefix(project, key)
+    return (folder, f'{folder.rsplit("/", 1)[0]}/{key}') if folder else ()
+
+def stored_text(store, key):
+    try:
+        return store.get_text(key)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        if getattr(exc, 'code', '') in {'NoSuchKey', 'NoSuchObject', 'NoSuchBucket'}:
+            return None
+        raise
+
+def verified_payload(store, folders, chapter, sha):
+    for folder in folders:
+        for filename in dict.fromkeys((sha[:16], sha)):
+            try:
+                text = stored_text(store, f'{folder}/{chapter}-{filename}.json')
+            except OSError:
+                continue  # A legacy path can exceed the local Windows path limit.
+            if text is not None and digest(text) == sha:
+                return text
+    return None
 
 def save_chapter(project, cleaned, risk, chapter, section, package):
     store = getattr(project, 'industry_checkpoint_store', None)
-    folder = prefix(project, binding(project, cleaned, risk))
-    if store is None or not folder:
+    folders = checkpoint_folders(project, binding(project, cleaned, risk))
+    if store is None or not folders:
         return
+    folder = folders[0]
     plan = deepcopy(getattr(project, 'industry_statement_plans', {}).get(chapter, {}))
     if not plan:
         return
@@ -35,30 +61,36 @@ def save_chapter(project, cleaned, risk, chapter, section, package):
            'package_sha256':digest(package), 'run_id':getattr(project,'industry_run_id',None)}
     text = encode(row)
     sha = digest(text)
-    store.put_text(f'{folder}/{chapter}-{sha}.json', text, 'application/json; charset=utf-8')
+    store.put_text(f'{folder}/{chapter}-{sha[:16]}.json', text, 'application/json; charset=utf-8')
     # Keep a valid previous pointer before replacing the head. Custom stores
     # and interrupted head writes can recover without accepting partial data.
-    try:
-        previous_text = store.get_text(f'{folder}/{chapter}.json')
-        previous = json.loads(previous_text)
-        old_sha = previous.get('sha256','')
-        if (previous.get('version') == VERSION and isinstance(old_sha,str)
-                and re.fullmatch('[0-9a-f]{64}',old_sha)
-                and digest(store.get_text(f'{folder}/{chapter}-{old_sha}.json')) == old_sha):
-            store.put_text(f'{folder}/{chapter}.previous.json', previous_text,
-                           'application/json; charset=utf-8')
-    except (FileNotFoundError, ValueError, TypeError, KeyError):
-        pass
-    except Exception as exc:
-        if getattr(exc, 'code', '') not in {'NoSuchKey','NoSuchObject','NoSuchBucket'}:
-            raise
+    for old_folder in folders:
+        try:
+            previous_text = stored_text(store, f'{old_folder}/{chapter}.json')
+            previous = json.loads(previous_text or '{}')
+            old_sha = previous.get('sha256', '') if isinstance(previous, dict) else ''
+            if (isinstance(old_sha, str) and re.fullmatch('[0-9a-f]{64}', old_sha)
+                    and previous.get('version') == VERSION
+                    and verified_payload(store, folders, chapter, old_sha) is not None):
+                break
+        except (ValueError, TypeError, KeyError):
+            continue
+        except OSError:
+            if old_folder == folder:
+                raise
+    else:
+        previous_text = None
+    if previous_text is not None:
+        store.put_text(f'{folder}/{chapter}.previous.json', previous_text,
+                       'application/json; charset=utf-8')
     store.put_text(f'{folder}/{chapter}.json', encode({'version':VERSION,'sha256':sha}),
                    'application/json; charset=utf-8')
 
 def restore_chapters(project, cleaned, risk, packages):
     store = getattr(project, 'industry_checkpoint_store', None)
-    folder = prefix(project, binding(project, cleaned, risk))
-    if store is None or not folder:
+    key = binding(project, cleaned, risk)
+    folders = checkpoint_folders(project, key)
+    if store is None or not folders:
         return {}
     sections = {}
     reused = []
@@ -66,14 +98,14 @@ def restore_chapters(project, cleaned, risk, packages):
         package = packages.get(chapter)
         if not isinstance(package,str):
             continue
-        for pointer_key in (f'{folder}/{chapter}.json', f'{folder}/{chapter}.previous.json'):
+        for pointer_key in (f'{folder}/{chapter}{suffix}.json' for folder in folders for suffix in ('', '.previous')):
             try:
                 pointer = json.loads(store.get_text(pointer_key))
                 sha = pointer.get('sha256','')
-                if pointer.get('version') != VERSION or not re.fullmatch('[0-9a-f]{64}',sha):
+                if not isinstance(sha, str) or pointer.get('version') != VERSION or not re.fullmatch('[0-9a-f]{64}', sha):
                     continue
-                text = store.get_text(f'{folder}/{chapter}-{sha}.json')
-                if digest(text) != sha:
+                text = verified_payload(store, folders, chapter, sha)
+                if text is None:
                     continue
                 row = json.loads(text)
                 if (row.get('version') != VERSION or row.get('chapter') != chapter
@@ -84,7 +116,7 @@ def restore_chapters(project, cleaned, risk, packages):
                 # Every resumed claim still goes through the normal support review.
                 project.industry_statement_plans[chapter] = plan
                 sections[chapter] = row['section']
-                reused.append({'chapter':chapter,'source_run_id':row.get('run_id'),'input_binding':binding(project,cleaned,risk),'review_status':'requires_current_support_review'})
+                reused.append({'chapter':chapter,'source_run_id':row.get('run_id'),'input_binding':key,'review_status':'requires_current_support_review'})
                 break
             except (OSError, ValueError, TypeError, KeyError):
                 continue

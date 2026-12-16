@@ -74,8 +74,8 @@ FIXED_MAX_SEARCH_ROUNDS = 3
 FIXED_AI_SEARCH_ENABLED = True
 FIXED_GENERATE_PROPOSAL = True
 PERSON_IDENTITY_POLICY_VERSION = "person-identity-v4-context"
-INDUSTRY_CLEANING_VERSION = "industry-evidence-v30-source-context"
-INDUSTRY_REPORT_VERSION = "industry-report-evidence-v71-focus-depth"
+INDUSTRY_CLEANING_VERSION = "industry-evidence-v41-hkex-placing-rule"
+INDUSTRY_REPORT_VERSION = "industry-report-evidence-v76-reviewed-coverage-and-delivery"
 COMPANY_REPORT_VERSION = "company-report-evidence-v150-sequential-chapter-flow"
 
 
@@ -875,6 +875,17 @@ class ResearchWorkflow:
             from .industry_runs import RunJournal, OUTPUTS
         except ImportError:
             from industry_runs import RunJournal, OUTPUTS
+        from industry_model_output import IndustryRunBudget, call_with_run_budget
+        budget = IndustryRunBudget(
+            token_limit=_env_int('INDUSTRY_RUN_MAX_TOKENS', 0, 0, 100_000_000),
+            call_limit=_env_int('INDUSTRY_RUN_MAX_CALLS', 0, 0, 100_000),
+        )
+        owner_pause_requested = pause_requested
+
+        def pause_requested():
+            return bool(budget.snapshot()['stop_reason'] or (owner_pause_requested and owner_pause_requested()))
+
+        project.industry_model_budget = budget
         project.industry_pause_requested = pause_requested
         project.industry_checkpoint_store = research_store
         previous = self._latest_artifact(project, 'industry_run')
@@ -901,9 +912,11 @@ class ResearchWorkflow:
             db.rollback()
             project.industry_run_id = None
             project.industry_run_started_at = None
+            project.industry_model_budget = None
             raise
         def persist():
             journal.data['collection'] = project.industry_collection.snapshot()
+            journal.data['model_usage'] = budget.snapshot()
             snapshot = journal.snapshot()
             record.content = json.dumps(snapshot, ensure_ascii=False, indent=2)
             record.artifact_metadata = {**(record.artifact_metadata or {}), 'run_id': snapshot['run_id'],
@@ -915,11 +928,13 @@ class ResearchWorkflow:
             if emit:
                 emit(tagged)
         def checkpoint(stage):
+            if budget.snapshot()['stop_reason']:
+                raise WorkflowPaused('行业模型调用已熔断，保留运行检查点')
             outputs = [a for kind in OUTPUTS.get(stage, ()) if (a := self._latest_artifact(project, kind)) is not None]
             journal.checkpoint(stage, outputs, len(project.sources or []))
             persist()
         try:
-            artifacts, added = self._run_project_impl(db, project, search_queries, focus_questions,
+            artifacts, added = call_with_run_budget(project, self._run_project_impl, db, project, search_queries, focus_questions,
                 max_results_per_query, generate_proposal, trace, intake, pause_requested, checkpoint)
             checkpoint('proposal')
             journal.finish('completed')
@@ -927,7 +942,8 @@ class ResearchWorkflow:
             return [*artifacts, record], added
         except Exception as exc:
             db.rollback()
-            journal.finish('paused' if isinstance(exc, WorkflowPaused) else 'failed', type(exc).__name__)
+            reason = budget.snapshot()['stop_reason']
+            journal.finish('paused' if reason or isinstance(exc, WorkflowPaused) else 'failed', reason or type(exc).__name__)
             try:
                 persist()
             except Exception:
@@ -937,6 +953,7 @@ class ResearchWorkflow:
             project.industry_run_id = None
             project.industry_run_started_at = None
             project.industry_collection = None
+            project.industry_model_budget = None
 
     def _run_project_impl(
         self,
@@ -1476,31 +1493,17 @@ class ResearchWorkflow:
         quality_diagnostic_artifact = None
         report_quality_warning = ''
         if use_existing_report:
-            # A stage-level resume must not keep exporting an old report whose
-            # model-written source list predates the deterministic audit index.
-            report = self._prepend_industry_scope_card(project, reusable_report.content)
-            report = self._normalize_report_placeholders(report)
-            if standardized_type == 'company':
-                project.company_source_review_package=(reusable_report.artifact_metadata or {}).get('company_source_review_evidence',{})
-            if standardized_type == "industry":
-                agent = self._report_agents.get(standardized_type)
-                if agent is not None:
-                    expected = {idx: title for idx, (title, _) in enumerate(agent.outline, 1)}
-                    report = normalize_report_headings(report, expected)
-                    report = sanitize_nested_report_chapter_headings(report, expected)
-            report = self._append_report_evidence_index(project, report, cleaned, emit=emit)
-            report = self._normalize_report_date(report)
             reused_delivery_metadata = {}
             if standardized_type == 'industry':
-                project.industry_report_degradations = list((reusable_report.artifact_metadata or {}).get('generation_degradations') or [])
-                previous_meta = reusable_report.artifact_metadata or {}
-                project.industry_conclusion_recovery = previous_meta.get('conclusion_recovery') or {}
-                if previous_meta.get('reasoning_report_sha256') == hashlib.sha256(reusable_report.content.encode()).hexdigest():
-                    project.industry_statement_plans = json.loads(json.dumps(previous_meta.get('statement_plans') or {}))
-                    project.industry_claim_support_review = previous_meta.get('claim_support_review') or {}
-                report, reused_delivery_metadata = self._prepare_industry_delivery(project, report, risk, emit=emit)
+                report, reused_delivery_metadata = self._prepare_industry_reexport(project, reusable_report, risk, emit)
                 report_quality_warning = reused_delivery_metadata.get('quality_warning', '')
             else:
+                report = self._prepend_industry_scope_card(project, reusable_report.content)
+                report = self._normalize_report_placeholders(report)
+                if standardized_type == 'company':
+                    project.company_source_review_package=(reusable_report.artifact_metadata or {}).get('company_source_review_evidence',{})
+                report = self._append_report_evidence_index(project, report, cleaned, emit=emit)
+                report = self._normalize_report_date(report)
                 if standardized_type == "person":
                     project.person_delivery_diagnostic = (reusable_report.artifact_metadata or {}).get("person_delivery_diagnostic", {})
                     project.person_research_intake = normalized_intake
@@ -2137,7 +2140,7 @@ class ResearchWorkflow:
                 # The proxy contains only this run's queued sources, never the full pool.
                 proxy = SimpleNamespace(**{k:getattr(project,k,None) for k in (
                     'id','title','target_name','target_type','industry','description','industry_scope',
-                    'industry_scope_fingerprint','industry_run_id')}, sources=batch)
+                    'industry_scope_fingerprint','industry_run_id','industry_model_budget')}, sources=batch)
                 proxy.industry_pause_requested = pause_requested
                 try:
                     addition = self.clean_sources(proxy, emit=emit, plan=plan,
@@ -2197,7 +2200,9 @@ class ResearchWorkflow:
             project.industry_recovery_seed = saved
             project.industry_recovery_plan = {**retry,'defer_synthesis':True,
                 'tasks':[t for t in retry['tasks'] if record.get('added_fact_count') or t['action']!='collect_evidence']}
-            project.industry_recovery_plan['chapters']=sorted({t['chapter'] for t in project.industry_recovery_plan['tasks']})
+            project.industry_recovery_plan['chapters'] = sorted({
+                t['chapter'] for t in project.industry_recovery_plan['tasks'] if t['action'] != 'retry_support'
+            })
             _emit(emit, 'report', 'conclusion_recovery', '补证检查完成，仅重试未完成的问题',
                   f'new_sources={len(new_sources)}; added_facts={record.get("added_fact_count",0)}; round={retry["round"]}', status='running')
             report = self.generate_report(project, cleaned, risk, emit=emit, intake=intake)
@@ -3466,7 +3471,8 @@ class ResearchWorkflow:
 
     def _is_pdf_url(self, url: str) -> bool:
         return str(url or "").lower().split("?", 1)[0].endswith(".pdf")
-    def _source_grade(self, source: ResearchSource, quality: dict[str, Any] | None = None) -> str:
+    def _source_grade(self, source: ResearchSource, quality: dict[str, Any] | None = None, *,
+                      industry_original: bool = False) -> str:
         meta = source.source_metadata or {}
         provider = str(meta.get("provider") or "").lower()
         platform = str(meta.get("platform") or "")
@@ -3480,13 +3486,17 @@ class ResearchWorkflow:
             return "A" if source_type in {"court", "regulatory", "filing"} else "B"
         if provider in {"qcc", "tyc", "xiniu"} or platform in {"企查查", "天眼查", "稀牛"}:
             return "B"
-        if url.startswith(('http://', 'https://')) and source_type in {'government', 'court', 'regulatory', 'filing'}:
+        public_types = {'government', 'court', 'regulatory', 'filing'}
+        if url.startswith(('http://', 'https://')) and (industry_original or source_type in public_types):
             try:
                 from .industry_claims import public_source_type
             except ImportError:
                 from industry_claims import public_source_type
-            if public_source_type(url) == 'web_search':
+            host_type = public_source_type(url)
+            if source_type in public_types and host_type == 'web_search':
                 return 'C'
+            if industry_original and host_type in public_types:
+                source_type = host_type
         if source_type in {"government", "court", "regulatory", "filing"}:
             repost_signal = any(token in f"{title} {content}" for token in ["转载", "来源：", "转自"])
             return "B" if repost_signal else "A"
@@ -3668,12 +3678,17 @@ class ResearchWorkflow:
 
     def evaluate_source_quality(self, project: ResearchProject, plan: dict[str, Any]) -> dict[str, Any]:
         sources = self._active_industry_sources(project)
+        is_industry = str(project.target_type or "").lower() == "industry"
+        if is_industry:
+            from industry_evidence import stored_body
+            from industry_research import source_document_key
         module_counts: dict[str, int] = defaultdict(int)
         authoritative_counts: dict[str, int] = defaultdict(int)
+        authority_documents: set[tuple[str, str]] = set()
         source_rows: list[dict[str, Any]] = []
         total_score = 0
         for source in sources:
-            if str(project.target_type or "").lower() == "industry" and (not (source.content or source.summary or "").strip() or self._is_failed_extraction_source(source)):
+            if is_industry and (not (source.content or source.summary or "").strip() or self._is_failed_extraction_source(source)):
                 continue
             meta = source.source_metadata or {}
             module = str(meta.get("module") or source.source_type or "unknown")
@@ -3683,12 +3698,19 @@ class ResearchWorkflow:
                 for chapter_module in chapter_modules - {None, '', module}:
                     module_counts[chapter_module] += 1
             quality = meta.get("quality") or {}
-            grade = self._source_grade(source, quality)
-            if grade == "A":
-                authoritative_counts[module] += 1
-                if plan.get('company_template_version'):
-                    for chapter_module in chapter_modules - {None, '', module}:
-                        authoritative_counts[chapter_module] += 1
+            if is_industry:
+                has_original = bool(stored_body(source).strip())
+                grade = self._source_grade(source, quality, industry_original=has_original)
+                document = source_document_key(source.url)
+                if has_original and document and grade == "A":
+                    authority_documents.add((module, document))
+            else:
+                grade = self._source_grade(source, quality)
+                if grade == "A":
+                    authoritative_counts[module] += 1
+                    if plan.get('company_template_version'):
+                        for chapter_module in chapter_modules - {None, '', module}:
+                            authoritative_counts[chapter_module] += 1
             score = int(source.credibility_score or quality.get("score") or 50)
             total_score += score
             source_rows.append({
@@ -3702,6 +3724,8 @@ class ResearchWorkflow:
                 "score": score,
                 "content_chars": len(source.content or source.summary or ""),
             })
+        for module, _ in authority_documents:
+            authoritative_counts[module] += 1
         gaps: list[str] = []
         min_sources = _env_int("QUALITY_MIN_SOURCES_PER_MODULE", 3, 1, 50)
         for module in [m.get("name") for m in plan.get("modules", []) if isinstance(m, dict)]:
@@ -6768,7 +6792,9 @@ fact最长120字，不新增原文没有的数值或口径。企业个案保持r
                     state['budget_exhausted'] = True
                     return []
                 state['calls'] += 1
-                answer = self._invoke_industry_cleaning(f'行业清洗 Agent - 批次{batch_index}', prompt, emit=emit,
+                from industry_model_output import call_with_run_budget
+                answer = call_with_run_budget(project, self._invoke_industry_cleaning,
+                                                       f'行业清洗 Agent - 批次{batch_index}', prompt, emit=emit,
                     timeout_seconds=min(remaining, _env_int('INDUSTRY_CLEANING_TIMEOUT_SECONDS', 60, 10, 600)))
             else:
                 role = "公司数据清洗 Agent" if target_type == "company" else "数据清洗 Agent"
@@ -6925,7 +6951,7 @@ fact最长120字，不新增原文没有的数值或口径。企业个案保持r
             dimension_schema = json.dumps([{'name': name, 'evidence_ids': [], 'score': None,
                 'level': 'unknown|low|medium|high|critical', 'reason': '...', 'evidence_sources': []}
                 for name in applicable], ensure_ascii=False)
-            from industry_risk_input import model_evidence
+            from industry_risk_input import model_evidence, scoring_reason_instructions
             risk_evidence_for_model = model_evidence(json.loads(risk_evidence))
             prompt = f"""
 研究边界：{json.dumps(getattr(project, "industry_scope", {}), ensure_ascii=False)}
@@ -6941,8 +6967,9 @@ fact最长120字，不新增原文没有的数值或口径。企业个案保持r
 评分口径必须统一：overall_score 和各维度 score 均为“风险分”，0 表示风险最低，100 表示风险最高。信息缺失必须列为 unknown/待核验，不能仅因“未搜索到、未提供、无法排除”就判为高风险。代表企业材料只能作为行业样本或竞争格局信号，不能写成目标公司经营风险。
 评分参考：{json.dumps(scoring_rubric(getattr(project, 'industry_scope', {})), ensure_ascii=False)}
 Do not infer controllable impact or low risk from absence of penalties. A single growth rate, a different market size and a future forecast do not prove realized persistent growth. Distinct publishers must still refer to comparable metrics, definitions, periods, regions and value natures before claiming corroboration.
+{scoring_reason_instructions()}
 缺少行业盈利披露只说明材料不足，不能推断实际盈利能力差或经营恶化。内部数值、字段或引用检查通过只表示格式规则通过，不能作为行业观察、可靠性证明或风险分依据。
-各维度只能使用 dimension_evidence_ids 中列出的编号；reason 中的编号必须同时列入 evidence_ids。理由每维120字以内，只写支撑该评分的判断，数值只可使用对应事实allowed_numbers中的值；禁止使用来源标题、URL或统计定义中的其他数字补结论。完整原文保留在事实库供审计，评分输入只授权fact中的单个指标。预测值须在同一分句明确预计/预测，不同事实编号不等于独立来源；同一发布方的卡片不能声称多源一致。政策目标不能写成已经实现的市场集中度。没有已核验数值时可以用适用定性证据作克制判断，禁止新增定量结论；证据不足仍返回unknown。
+各维度只能使用 dimension_evidence_ids 中列出的编号。每个评分选一至三条直接支持该完整理由的事实，去掉背景和未使用的编号。reason 中的编号必须同时列入 evidence_ids。理由每维120字以内，只写支撑该评分的判断；政策文本或单个执行样本不能证明成本普遍上升或执法趋严，数值只可使用对应事实allowed_numbers中的值；禁止使用来源标题、URL或统计定义中的其他数字补结论。完整原文保留在事实库供审计，评分输入只授权fact中的单个指标。预测值须在同一分句明确预计/预测，不同事实编号不等于独立来源；同一发布方的卡片不能声称多源一致。政策目标不能写成已经实现的市场集中度。没有已核验数值时可以用适用定性证据作克制判断，禁止新增定量结论；证据不足仍返回unknown。
 
 请只输出 JSON，结构为：
 {{
@@ -6968,13 +6995,18 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                 parsed = attach_selection(parsed, json.loads(risk_evidence).get('input_selection', {}))
                 if (isinstance(cleaned_payload, dict) and cleaned_payload.get('fact_contract_version')
                         and os.getenv('INDUSTRY_CLAIM_REVIEW_ENABLED', 'true').lower() not in {'0', 'false', 'no', 'off'}):
-                    from industry_risk_review import review_risk_assessment
+                    from industry_risk_review import review_risk_assessment, review_risk_checks
                     parsed = review_risk_assessment(parsed, retained, getattr(project, 'industry_scope', {}),
                         lambda prompt: self._invoke_industry_support_review(prompt, emit=emit),
                         lambda current: self._repair_industry_risk(current, json.loads(risk_evidence), retained,
                             getattr(project,'industry_scope',{}), emit=emit,
                             only_dimensions={row['name'] for row in current.get('dimensions',[])
                                 if row.get('unknown_cause')=='claim_support_rejected'}))
+                    risk_checks, risk_check_review = review_risk_checks(
+                        cleaned_payload.get('facts') or [],
+                        lambda prompt: self._invoke_industry_support_review(prompt, emit=emit))
+                    parsed['verified_risk_checks'] = risk_checks
+                    parsed.setdefault('validation_diagnostics', {})['risk_check_review'] = risk_check_review
                 review = parsed.get('claim_support_review') or {}
                 states = review.get('review_state_counts') or {}
                 pending = [row['name'] for row in parsed.get('dimensions',[]) if row.get('score') is None
@@ -7057,7 +7089,7 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         requested = {row['name'] for row in package['dimensions_to_repair']}
         if not requested:
             return result
-        from industry_risk_input import model_evidence
+        from industry_risk_input import model_evidence, scoring_reason_instructions
         prompt = ('仅修复下列失败风险维度，返回完整JSON {"dimensions":[{"name":"...","score":null,'
                   '"level":"unknown|low|medium|high|critical","reason":"...","evidence_ids":[]}]}。'
                   '每维理由120字以内，只用该维dimension_evidence_ids中的编号；理由引用必须同时列入evidence_ids。'
@@ -7066,8 +7098,11 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                   '保留政策目标、预测与实际统计的区别，企业样本不能评分行业整体。证据不足返回score=null、level=unknown，'
                   '缺少盈利披露不能推断实际经营恶化；内部格式或引用检查结果不能当作行业事实或风险依据。'
                   'support_review是上一稿的拒绝诊断，不是行业事实；逐项删除或收窄未获支持的推论，保持有效部分。'
+                  '修复按本维度的证据和评分锚点重新判断。先说明材料明确的对象、条件、后果，再判断该后果支持的级别。'
+                  '若诊断只否定一个推论，例如成本上升，不要求补证这个推论才可讨论原文明示的后果。若独立复核支持具体机制但提示行业总体未被测量，可只保留明确的主体、条件和后果，据此重新匹配分级锚点。'
                   '若原理由不能修正为有依据的判断，继续score=null；仅改分值不算修复。修订理由将重新独立复核。'
                   '不能为了修复凑分。无需返回其他维度、总分或额外章节。\n'
+                  + scoring_reason_instructions() + '\n'
                   + json.dumps(normalized.get('scoring_methodology') or {}, ensure_ascii=False)
                   + '\n' + model_evidence(package))
         repair_diagnostic = {'attempted': True, 'attempts': 1, 'requested_dimensions': sorted(requested),
@@ -7087,7 +7122,16 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         repair_ids = {f['evidence_id'] for f in package['facts']}
         repair_retained = [f for f in retained if f.get('evidence_id') in repair_ids]
         checked = normalize_industry_risk(parsed, repair_retained, scope)
-        accepted = {row['name']: row for row in checked['dimensions'] if row['name'] in requested and row.get('score') is not None}
+        allowed_by_dimension = {name: set(ids) for name, ids in package['dimension_evidence_ids'].items()}
+        borrowed = [
+            {'name': row['name'], 'cause': 'risk_repair_scope_mismatch',
+             'out_of_scope_evidence_ids': sorted(set(row['evidence_ids']) - allowed_by_dimension[row['name']])}
+            for row in checked['dimensions'] if row['name'] in requested and row.get('score') is not None
+            and not set(row['evidence_ids']) <= allowed_by_dimension[row['name']]
+        ]
+        invalid_names = {row['name'] for row in borrowed}
+        accepted = {row['name']: row for row in checked['dimensions'] if row['name'] in requested
+                    and row.get('score') is not None and row['name'] not in invalid_names}
         result['dimensions'] = [accepted.get(row['name'], row) for row in normalized['dimensions']]
         scores = [row['score'] for row in result['dimensions'] if row.get('score') is not None]
         result['assessed_dimension_count'] = len(scores)
@@ -7097,7 +7141,8 @@ Do not infer controllable impact or low risk from absence of penalties. A single
                               if not any(str(note).startswith(name+'：') for name in accepted)]
         repair_diagnostic.update(status='complete' if len(accepted)==len(requested) else 'partial' if accepted else 'rejected',
             repaired_dimensions=sorted(accepted), remaining_dimensions=sorted(requested-set(accepted)),
-            rejected_diagnostics=[{'name':row['name'], 'cause':row.get('unknown_cause'), **(row.get('validation_diagnostic') or {})}
+            rejected_diagnostics=borrowed + [
+                {'name':row['name'], 'cause':row.get('unknown_cause'), **(row.get('validation_diagnostic') or {})}
                 for row in checked['dimensions'] if row['name'] in requested and row.get('score') is None])
         _emit(emit, 'risk', 'risk_assessment_agent', '行业评分局部修复校验完成',
               f'repaired={len(accepted)}, remaining={len(requested)-len(accepted)}', status='done' if accepted else 'fallback')
@@ -7358,8 +7403,9 @@ Do not infer controllable impact or low risk from absence of penalties. A single
         def report_invoke(role: str, prompt: str, trace_emit: TraceEmitter | None = None) -> str:
             if target_type == 'industry':
                 from industry_execution import check_pause
+                from industry_model_output import call_with_run_budget
                 check_pause(project)
-                return self._invoke_industry_report(role, prompt, emit=trace_emit)
+                return call_with_run_budget(project, self._invoke_industry_report, role, prompt, emit=trace_emit)
             if target_type == "company" and (role.endswith("摘要 Agent") or role.endswith("摘要修订 Agent")):
                 return self._invoke_company_summary(role, prompt, emit=trace_emit)
             if target_type == "person" and role.endswith("总编 Agent"):
@@ -8669,6 +8715,41 @@ Do not infer controllable impact or low risk from absence of penalties. A single
               status='done' if contract['status']=='passed' else 'fallback')
         return report,{'company_delivery_contract':contract,
                        'company_document_review':project.company_document_review}
+
+    def _prepare_industry_reexport(self, project, artifact, risk_json, emit=None):
+        from industry_editorial_acceptance import matching_editorial_snapshot, set_editorial_wording
+        from industry_research import restore_delivery_section_packages
+
+        saved_report = artifact.content
+        previous = artifact.artifact_metadata or {}
+        payload = project.industry_evidence_payload
+        project.industry_report_degradations = list(previous.get('generation_degradations') or [])
+        project.industry_conclusion_recovery = previous.get('conclusion_recovery') or {}
+        if previous.get('reasoning_report_sha256') == hashlib.sha256(saved_report.encode()).hexdigest():
+            project.industry_statement_plans = json.loads(json.dumps(previous.get('statement_plans') or {}))
+            project.industry_claim_support_review = previous.get('claim_support_review') or {}
+            restored = restore_delivery_section_packages(payload, previous.get('industry_evidence_diagnostic') or {})
+            if restored:
+                project.industry_section_packages = restored
+
+        reviewed = previous.get('editorial_acceptance')
+        bound = matching_editorial_snapshot(saved_report, previous, payload, risk_json)
+        report = self._normalize_report_placeholders(self._prepend_industry_scope_card(project, saved_report))
+        agent = self._report_agents.get('industry')
+        if agent is not None:
+            expected = {idx: title for idx, (title, _) in enumerate(agent.outline, 1)}
+            report = sanitize_nested_report_chapter_headings(normalize_report_headings(report, expected), expected)
+        if bound:
+            current, diagnostic = self._prepare_industry_delivery(project, report, risk_json, emit=emit)
+            current = set_editorial_wording(current, accepted=True)
+            if current == saved_report and diagnostic['delivery_status'] == 'final_candidate' and not diagnostic['quality_issues']:
+                diagnostic['editorial_acceptance'] = reviewed
+                diagnostic['reasoning_report_sha256'] = previous['reasoning_report_sha256']
+                return current, diagnostic
+        if reviewed:
+            project.industry_report_degradations.append({'message': '报告或依据已变化，需要重新确认验收。'})
+            report = set_editorial_wording(report, accepted=False)
+        return self._prepare_industry_delivery(project, self._normalize_report_date(report), risk_json, emit=emit)
 
     def _prepare_industry_delivery(self, project: ResearchProject, report: str, risk_json: str,
                                    emit: TraceEmitter | None = None) -> tuple[str, dict]:

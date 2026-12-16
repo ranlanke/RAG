@@ -9,14 +9,53 @@ import json
 import os
 import re
 
-VERSION = 'industry-conclusion-recovery-v9-source-queue'
+VERSION = 'industry-conclusion-recovery-v10-support-retry'
+_SUPPORT_FORMAT_FAILURES = {
+    'stale_packet_fingerprint', 'duplicate_review_quote', 'invalid_review_quote',
+    'invalid_review_json', 'invalid_review_schema', 'incomplete_supported_references',
+}
 MAX_QUERIES = 4
 MAX_NEW_SOURCES = 32
+
+_SOURCE_ANGLES = {
+    2: '产业链 企业官网 产品文档 采购案例',
+    3: '主管部门 政策原文 适用范围',
+    4: '发布机构 原始统计表 统计范围 基准年',
+    5: '具名项目 采购 中标 验收',
+    6: '厂商 产品文档 交付案例 份额口径',
+    7: '论文 技术文档 同条件评测',
+    8: '融资公告 招股书 交割公告',
+    9: '交易所 指数单张 行情日期 定期披露',
+    10: '具名客户 合同 采购中标 上线验收',
+    11: '预测原文 预测期间 情景假设 可观测指标',
+    12: '公司年报 招股书 产品披露',
+    13: '监管原文 风险披露 适用条件',
+}
+_QUESTION_SOURCE_ANGLES = {
+    '实际执行材料': '主管部门 检查结果 整改通报 处罚决定',
+    '情景假设和约束因素': '预测原文 基准情景 需求假设 约束因素',
+    '传播或关注度数据': '原始访问统计 搜索指数 观察期间 样本',
+    '同条件测试配置': '原始评测 统一硬件 模型版本 测试负载',
+    '实际收费与付费客户': '公开合同 付费客户 续约 实际回款',
+}
+_COVERAGE_QUESTIONS = {8: '已披露融资事件', 9: '可比指数与成交观察', 12: '指定企业原始披露'}
+_CAPITAL_COVERAGE = {
+    9: r'收盘|成交额|换手率|估值倍数|市盈率|市销率|涨跌幅|板块涨幅',
+}
+
+
+def _coverage_cards(facts, chapter, company=''):
+    if chapter == 12:
+        return [f for f in facts if f.get('company_role') == 'requested_due_diligence' and f.get('company_name') == company]
+    if chapter == 8:
+        from industry_fact_contracts import completed_capital_event
+        return [f for f in facts if completed_capital_event(str(f.get('evidence_quote') or f.get('fact') or ''))]
+    return [f for f in facts if re.search(_CAPITAL_COVERAGE[chapter], str(f.get('evidence_quote') or f.get('fact') or ''))]
 
 
 def recovery_limits():
     defaults = {'collect_evidence': 3, 'rewrite_conclusion': 3, 'narrow_conclusion': 2,
-                'retry_generation': 2, 'total': 6, 'no_progress': 2}
+                'retry_generation': 2, 'retry_support': 1, 'total': 6, 'no_progress': 2}
     limits = {}
     for key, default in defaults.items():
         try:
@@ -72,10 +111,66 @@ def finding_issue(claim):
     return None
 
 
+def validation_feedback(issue_codes, details):
+    guides = {
+        'source_corroboration_overstated': '删去“交叉印证/相互印证/多源一致”，改为说明单一来源的披露。',
+        'entry_barrier_inference_unsupported': '删去无依据的准入壁垒或门槛推断，仅按原文描述功能或现象。',
+        'background_presented_as_answer': '请引用本题直接证据，或明确标注“仅作背景”及“尚缺直接依据”。',
+        'causal_link_not_supported': '删去“导致/造成/必然/足以证明”等强因果词，改为客观并列描述或加“可能/待核验”限定。',
+    }
+    def values(rows, key):
+        return '、'.join(dict.fromkeys(str(v)[:48] for row in rows for v in row.get(key, []) if v))[:100].rstrip('、')
+
+    guidance = []
+    for code in issue_codes:
+        rows = [row for row in details if row.get('code') == code]
+        if code in {'analysis_unauthorized_number', 'derived_forecast_unvalidated'}:
+            numeric_rows = [row for row in details if row.get('code') == 'analysis_unauthorized_number']
+            unauthorized = values(numeric_rows, 'unauthorized_numbers')
+            authorized = values(numeric_rows, 'authorized_numbers')
+            instruction = '删除未授权数值' + ('（' + unauthorized + '）' if unauthorized else '')
+            instruction += '，仅保留卡片授权数值' + ('（' + authorized + '）' if authorized else '') + '，或改用定性表述。'
+        elif code == 'forecast_presented_as_actual':
+            numbers = '、'.join(dict.fromkeys(str(row['number']) for row in rows if row.get('number')))[:100]
+            instruction = f'预测值{numbers}必须在同一分句内保留“预计/预测/预估/目标”标记。'
+        elif code == 'analysis_unauthorized_legal_statement':
+            phrases = values(rows, 'unmatched_phrases')
+            instruction = '勿自创或改写法条、日期或强制义务' + ('（' + phrases + '）' if phrases else '')
+            instruction += '，请沿用原文或客观描述业务影响。'
+        else:
+            instruction = guides.get(code) or '；'.join(dict.fromkeys(
+                row['message'] for row in rows if row.get('message')))
+        if instruction and instruction not in guidance:
+            guidance.append(instruction)
+    return '；'.join(guidance)
+
+
 def recovery_plan(plans, packages, scope=None):
     from industry_question_generation import CHAPTERS, compile_jobs
     from industry_fact_contracts import CHAPTER_QUESTIONS
-    tasks = [];pending_material_reviews=[]; deferred_research=[]
+    tasks = []
+    search_geography = (scope or {}).get('geography', '')
+    for chapter, question in _COVERAGE_QUESTIONS.items():
+        package = packages.get(chapter, packages.get(str(chapter)))
+        if package is None:
+            continue
+        if isinstance(package, str):
+            package = json.loads(package)
+        chapter_scope = scope or package.get('industry_scope') or {}
+        search_geography = search_geography or chapter_scope.get('geography', '')
+        facts = package.get('facts', [])
+        if chapter == 12:
+            missing = [name for name in chapter_scope.get('named_companies', []) if not _coverage_cards(facts, chapter, name)]
+        else:
+            if chapter_scope.get('capital_market') not in {'summary', 'full'}:
+                continue
+            missing = [] if _coverage_cards(facts, chapter) else ['']
+        for company in missing:
+            tasks.append({'chapter': chapter, 'question': question + (f'（{company}）' if company else ''),
+                          'action': 'collect_evidence', 'research_depth': 'priority',
+                          'cause': 'material_gap', 'issue_codes': ['material_gap'], 'coverage_only': True,
+                          **({'company_name': company} if company else {})})
+    pending_material_reviews=[]; deferred_research=[]
     from industry_focus import question_depth, primary_module
     for chapter in sorted(CHAPTERS):
         if chapter not in plans and str(chapter) not in plans and chapter not in packages and str(chapter) not in packages:
@@ -84,11 +179,33 @@ def recovery_plan(plans, packages, scope=None):
         if isinstance(package, str):
             package = json.loads(package)
         focus_scope = scope if scope is not None else package.get('industry_scope', {})
+        search_geography = search_geography or focus_scope.get('geography', '')
         plan = plans.get(chapter, plans.get(str(chapter), {}))
+        if chapter == 8 and not plan and not any(f.get('fact_contract') for f in package.get('facts', [])):
+            # Archived packets without typed questions use the transaction
+            # coverage probe above. New packets track each question separately.
+            continue
         canonical = {q for q, _ in CHAPTER_QUESTIONS.get(chapter, [])}
         claims = plan.get('analysis_claims', [])
         answered = {c.get('question') for c in claims if not finding_issue(c)}
         nonanswers = {c.get('question'):finding_issue(c) for c in claims if finding_issue(c)}
+        valid_answers = {c.get('question') for c in claims if not finding_issue(c)
+                         and c.get('support_review', {}).get('status') == 'supported'
+                         and c.get('support_review', {}).get('answer_quality') == 'answered'}
+        pending_support = set()
+        for claim in claims:
+            question = claim.get('question')
+            verdict = claim.get('support_review') or {}
+            code = verdict.get('diagnostic_code')
+            if (question not in canonical or question in valid_answers or question in pending_support
+                    or verdict.get('status') != 'not_evaluated' or code not in _SUPPORT_FORMAT_FAILURES):
+                continue
+            depth = question_depth(focus_scope, chapter, question)
+            if depth == 'excluded':
+                continue
+            pending_support.add(question)
+            tasks.append({'chapter': chapter, 'question': question, 'action': 'retry_support',
+                          'research_depth': depth, 'cause': 'support_format_failure', 'issue_codes': [code]})
         generation = plan.get('generation_batches', {})
         decisions = generation.get('questions', [])
         if not decisions:
@@ -100,7 +217,7 @@ def recovery_plan(plans, packages, scope=None):
         rejected = {r.get('question'): r for r in plan.get('active_analysis_rejections', plan.get('analysis_rejections', []))}
         for d in decisions:
             question, state = d.get('question'), d.get('status')
-            if question not in canonical or question in answered:
+            if question not in canonical or question in answered or question in pending_support:
                 continue
             if state=='candidate_review_required':
                 pending_material_reviews.append({'chapter':chapter,'question':question,
@@ -119,7 +236,11 @@ def recovery_plan(plans, packages, scope=None):
             evidence_revision = any(code.startswith(('analysis_unauthorized_','analysis_sample_')) or code in {
                 'invalid_analysis_citations','invalid_question_answer_or_references','analysis_question_evidence_mismatch',
                 'sample_extrapolation_unsupported','bounded_levels_as_growth','business_screening_rule_unsupported',
-                'invalid_claim_premises'} for code in issue_codes)
+                'invalid_claim_premises', 'source_corroboration_overstated', 'forecast_presented_as_actual',
+                'entry_barrier_inference_unsupported', 'derived_forecast_unvalidated', 'background_presented_as_answer',
+                'causal_link_not_supported', 'numeric_corroboration_not_comparable', 'evidence_status_conflict',
+                'concentration_inference_unsupported', 'growth_comparison_unsupported',
+                'selected_market_days_as_period_return'} for code in issue_codes)
             shallow = bool(re.search(r'只复述|只罗列|未回答|没有回答|缺少.*(?:比较|业务含义)',
                 rejected.get(question, {}).get('support_review', {}).get('reason', ''))) or any(
                     code.startswith('answer_quality_') for code in issue_codes)
@@ -127,7 +248,7 @@ def recovery_plan(plans, packages, scope=None):
                 collect = False
             if state == 'model_abstained' and nonanswers.get(question) in {'actual_payment_not_answered','policy_dates_not_demand_evidence'}:
                 collect = True
-            action = ('collect_evidence' if collect else 'retry_generation' if state=='generation_failed' else 'narrow_conclusion' if support_rejected or evidence_revision else
+            action = ('narrow_conclusion' if support_rejected or evidence_revision else 'collect_evidence' if collect else 'retry_generation' if state=='generation_failed' else
                       'rewrite_conclusion' if shallow or question in nonanswers else 'retry_generation')
             depth = question_depth(focus_scope, chapter, question)
             if depth == 'excluded' or (action == 'collect_evidence' and depth == 'basic'):
@@ -143,6 +264,9 @@ def recovery_plan(plans, packages, scope=None):
             alignment_reason = alignment_feedback(nonanswers.get(question))
             if alignment_reason:
                 feedback = alignment_reason + ('；' + feedback if feedback else '')
+            guide = validation_feedback(issue_codes, detail.get('details') or [])
+            if guide:
+                feedback = '；'.join(filter(None, (guide, feedback)))
             if not feedback and issue_codes:
                 feedback='请逐项修正：'+ '、'.join(issue_codes)
             if not feedback:
@@ -154,8 +278,6 @@ def recovery_plan(plans, packages, scope=None):
                     'deferred_request_budget': '本题尚未获得独立写作请求，优先使用已有原文作答；不要把等待写作误判为资料缺失。',
                     'material_gap': '本题尚无可用前提。请按问题所需的主体、指标和适用条件补充原始资料，不检索上一稿未经支持的推断。',
                 }.get(state, '本题尚未形成可用判断。请对照已有原文回答当前问题，若仍无法作答，明确列出缺失的具体前提。')
-            if detail.get('details'):
-                feedback+='；具体校验项：'+json.dumps(detail['details'],ensure_ascii=False)[:200]
             revision = detail.get('original_analysis')
             if not isinstance(revision,dict):
                 revision=next((c for c in claims if c.get('question')==question and finding_issue(c)),None)
@@ -170,6 +292,7 @@ def recovery_plan(plans, packages, scope=None):
                                    'validation_rejected' if question in rejected else state or 'missing_analysis')})
     tasks.sort(key=lambda t: t['research_depth'] != 'priority')
     return {'version': VERSION, 'limits': recovery_limits(), 'tasks': tasks, 'deferred_research': deferred_research,
+            'search_geography': search_geography,
             'pending_material_reviews':pending_material_reviews,
             'chapters': sorted({t['chapter'] for t in tasks}), 'max_queries': MAX_QUERIES,
             'max_new_sources': MAX_NEW_SOURCES, 'generation_deadline_seconds': None}
@@ -181,27 +304,44 @@ def targeted_queries(plan, target, previous=()):
     from report_agents.industry_template import INDUSTRY_REPORT_OUTLINE
     from industry_research import CHAPTER_MODULES
     seen = {' '.join(str(q).lower().split()) for q in previous}
+    subject = str(target)[:120]
+    geography = str(plan.get('search_geography') or '')[:40]
+    if geography and geography not in subject:
+        subject = f'{subject} {geography}'
     rows = []
     # Round-robin across chapters so a single chapter cannot take every query.
     groups = {}
     for t in plan['tasks']:
-        if t['action'] == 'collect_evidence' and t['question'] in dict(CHAPTER_QUESTIONS.get(t['chapter'], [])):
-            groups.setdefault(t['chapter'], []).append(t)
+        chapter = t['chapter']
+        coverage_question = _COVERAGE_QUESTIONS.get(chapter, '')
+        company = t.get('company_name') if chapter == 12 else None
+        fixed_question = coverage_question + (f'（{company}）' if company else '')
+        if t['action'] == 'collect_evidence' and (
+            t['question'] in dict(CHAPTER_QUESTIONS.get(chapter, []))
+            or (coverage_question and t['question'] == fixed_question and (chapter != 12 or company))
+        ):
+            groups.setdefault(chapter, []).append(t)
     while groups and len(rows) < MAX_QUERIES:
         for chapter in list(groups):
             t = groups[chapter].pop(0)
             if not groups[chapter]:
                 del groups[chapter]
             # Try distinct, fixed research angles; never search the rejected assertion.
-            for angle in ('原始数据 研究报告', '原文 统计口径 适用条件', '实测 对比 研究方法'):
-                query = f'{str(target)[:120]} {t["question"]} {angle}'
+            first_angle = _QUESTION_SOURCE_ANGLES.get(t['question'], _SOURCE_ANGLES.get(chapter, ''))
+            angles = (first_angle, '原文 统计口径 适用条件', '实测 对比 研究方法')
+            for angle in filter(None, angles):
+                company = t.get('company_name') if chapter == 12 else None
+                query = f'"{company}" {subject} {angle}' if company else f'{subject} {t["question"]} {angle}'
                 key = ' '.join(query.lower().split())
                 if key in seen:
                     continue
                 seen.add(key)
                 title = INDUSTRY_REPORT_OUTLINE[chapter-1][0]
                 rows.append({'query': query, 'module': t.get('module') or next(iter(CHAPTER_MODULES.get(title, (title,)))),
-                             'chapter': chapter, 'question': t['question'], 'recovery_round': plan.get('round', 1)})
+                             'chapter': chapter, 'question': t['question'], 'recovery_round': plan.get('round', 1),
+                             **({'evidence_scope': 'capital_market'} if chapter in {8, 9} else {}),
+                             **({'company_role': 'requested_due_diligence', 'company_name': company,
+                                 'evidence_scope': 'representative_company'} if company else {})})
                 break
             if len(rows) == MAX_QUERIES:
                 break
@@ -307,6 +447,8 @@ def question_progress(task, plans, packages):
         package = json.loads(package)
     cards = {f['evidence_id']: f for f in package.get('facts', []) if chapter_admitted(f, chapter)}
     coverage = next((r for r in chapter_coverage(package, chapter, list(cards)) if r['question'] == task['question']), {})
+    if task.get('coverage_only'):
+        coverage = {'evidence_ids': [f['evidence_id'] for f in _coverage_cards(cards.values(), chapter, task.get('company_name', ''))]}
     signatures = set()
     by_id = {}
     for eid in coverage.get('evidence_ids', []):
@@ -335,7 +477,8 @@ def schedule_tasks(plan, record):
     states = record.setdefault('questions', {})
     for task in sorted(plan['tasks'], key=lambda t: states.get(task_key(t), {}).get('attempts', 0)):
         state = states.setdefault(task_key(task), {'chapter': task['chapter'], 'question': task['question'],
-            'attempts': 0, 'actions': {}, 'no_progress': 0, 'history': [], 'seen_evidence': []})
+            'attempts': 0, 'actions': {}, 'no_progress': 0, 'history': [], 'seen_evidence': [],
+            'coverage_only': task.get('coverage_only', False)})
         if task['action']=='collect_evidence' and record.get('collection_budget_exhausted'):
             state.update(stop_reason='collection_budget_exhausted',status='unresolved')
             continue
@@ -379,7 +522,8 @@ def finish_tasks(tasks, record, plans, packages, *, failed=False, collection_una
         after = question_progress(task, plans, packages)
         new_evidence = set(after['evidence_signatures']) - set(state['seen_evidence'])
         used_evidence = set(after['used_evidence_signatures']) - set(state.get('seen_used_evidence',[]))
-        resolved = task_key(task) not in remaining and after['has_finding'] and not failed
+        resolved = task_key(task) not in remaining and not failed and (
+            bool(after['evidence_signatures']) if task.get('coverage_only') else after['has_finding'])
         next_task = remaining.get(task_key(task), {})
         old_issues, new_issues = set(task.get('issue_codes', [])), set(next_task.get('issue_codes', []))
         fixed = ((old_issues-new_issues)-set(state.get('resolved_issues', []))
@@ -415,7 +559,7 @@ def recovery_markdown(record):
     labels = {'execution_failure_limit':'连续执行失败，需处理模型或服务问题','no_progress':'连续无内容进展', 'action_limit':'本类修复达到上限', 'total_limit':'问题总修复达到上限',
               'execution_limit':'执行失败重试达到上限','collection_budget_exhausted':'本轮采集额度已用完，保留已有资料和未解决问题','collection_unavailable':'检索服务不可用，需处理配置或额度'}
     for state in record.get('questions', {}).values():
-        status = '已形成初步判断' if state.get('status') == 'resolved' else labels.get(state.get('stop_reason'), '待人工处理')
+        status = ('已取得本章材料' if state.get('coverage_only') else '已形成初步判断') if state.get('status') == 'resolved' else labels.get(state.get('stop_reason'), '待人工处理')
         rows.append(f'| {state["chapter"]} | {cell(state["question"])} | {state["attempts"]} | {status} |')
     return ('## 逐题修复记录\n\n状态：' + cell(record.get('status')) +
             '。修复次数为问题处理轮次；检索、清洗、写作及复核调用分别记录，不等于一次API调用。初步判断仍须人工复核。\n\n'

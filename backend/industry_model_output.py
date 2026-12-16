@@ -4,8 +4,10 @@ import os
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Lock
 
 _REQUEST_DEADLINE = ContextVar('industry_request_deadline', default=None)
+_RUN_BUDGET = ContextVar('industry_run_budget', default=None)
 
 
 class MeasuredText(str):
@@ -39,6 +41,64 @@ class IndustryModelOutputError(ValueError):
         super().__init__(code)
 
 
+class IndustryRunBudget:
+    """One shared circuit and provider usage ledger across industry workers."""
+
+    def __init__(self, token_limit=0, call_limit=0):
+        self.token_limit = token_limit
+        self.call_limit = call_limit
+        self.calls = 0
+        self.tokens = 0
+        self.unmetered = 0
+        self.stop_reason = ''
+        self.lock = Lock()
+
+    def snapshot(self):
+        with self.lock:
+            return {key: getattr(self, key) for key in
+                    ('token_limit', 'call_limit', 'calls', 'tokens', 'unmetered', 'stop_reason')}
+
+    def reserve(self):
+        with self.lock:
+            if not self.stop_reason and self.call_limit and self.calls >= self.call_limit:
+                self.stop_reason = 'industry_run_call_limit'
+            if self.stop_reason:
+                raise IndustryModelOutputError(self.stop_reason)
+            self.calls += 1
+
+    def record(self, usage, reason=''):
+        with self.lock:
+            total = usage.get('total_tokens')
+            if total is None and 'input_tokens' in usage and 'output_tokens' in usage:
+                total = usage['input_tokens'] + usage['output_tokens']
+            if total is None:
+                self.unmetered += 1
+            else:
+                self.tokens += total
+            if reason:
+                self.stop_reason = reason
+            elif not self.stop_reason and self.token_limit and self.tokens >= self.token_limit:
+                self.stop_reason = 'industry_run_token_limit'
+
+
+def call_with_run_budget(project, invoke, *args, **kwargs):
+    token = _RUN_BUDGET.set(getattr(project, 'industry_model_budget', None))
+    try:
+        return invoke(*args, **kwargs)
+    finally:
+        _RUN_BUDGET.reset(token)
+
+
+def _payment_reason(exc):
+    body = getattr(exc, 'body', None)
+    if getattr(exc, 'status_code', None) == 402 or re.search(
+        r'overdue.payment|insufficient.quota|insufficient.balance|balance.insufficient|欠费|余额不足',
+        str(body or exc), re.I,
+    ):
+        return 'industry_provider_payment_required'
+    return ''
+
+
 def generation_options(model):
     """Qwen's hidden thinking otherwise shares the capped visible-output budget.
 
@@ -65,6 +125,23 @@ def stage_output_options(stage, default):
 
 
 def invoke_model(model, messages, *, timeout=None):
+    budget = _RUN_BUDGET.get()
+    if budget is None:
+        return _send_model(model, messages, timeout=timeout)
+    budget.reserve()
+    try:
+        result = _send_model(model, messages, timeout=timeout)
+    except Exception as exc:
+        reason = _payment_reason(exc)
+        budget.record(error_diagnostics(exc).get('token_usage', {}), reason)
+        if reason:
+            raise IndustryModelOutputError(reason) from exc
+        raise
+    budget.record(output_diagnostics(result).get('token_usage', {}))
+    return result
+
+
+def _send_model(model, messages, *, timeout=None):
     """Keep long reasoning responses active without accepting partial answers.
 
     Streaming is transport only: callers still validate the completed message.

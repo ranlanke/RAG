@@ -55,7 +55,7 @@ def test_submitted_is_not_valid_review_and_pending_includes_outside_packet():
 def test_valid_negative_review_is_counted_without_becoming_a_supported_claim():
     fact = chain(); claims = [review_claim(fact, chapter=ch) for ch in [14, 7]]
     def review(prompt):
-        packet = json.loads(prompt.split('\n', 1)[1])
+        packet, _ = json.JSONDecoder().raw_decode(prompt.split('\n', 1)[1])
         return response(packet, [verdict(packet['claims'][0], fact, 'unsupported'),
                                  verdict(packet['claims'][1], fact)])
     result = run_support_review(claims, [fact], review)
