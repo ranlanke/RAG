@@ -628,9 +628,24 @@ def _image_payload(target: str) -> tuple[bytes, str] | None:
     return None
 
 
-def _image_drawing(rid: str, alt: str, width_inches: float = 5.8) -> str:
+def _company_image_ratio(data: bytes, mime: str) -> float:
+    try:
+        if mime=='image/svg+xml':
+            from xml.etree import ElementTree
+            root=ElementTree.fromstring(data)
+            box=re.split(r'[\s,]+',root.get('viewBox','').strip())
+            if len(box)==4:return float(box[3])/float(box[2])
+            return float(re.sub(r'[^\d.]','',root.get('height','')))/float(re.sub(r'[^\d.]','',root.get('width','')))
+        from PIL import Image
+        with Image.open(BytesIO(data)) as im:return im.height/im.width
+    except (ValueError,TypeError,ZeroDivisionError,ImportError,OSError,SyntaxError):
+        return 0.68
+
+
+def _image_drawing(rid: str, alt: str, width_inches: float = 5.8, ratio: float = 0.68) -> str:
+    width_inches=min(width_inches,7.2/max(ratio,0.01))
     cx = int(width_inches * 914400)
-    cy = int(width_inches * 0.68 * 914400)
+    cy = int(width_inches * ratio * 914400)
     doc_id = int(re.sub(r"\D", "", rid) or "1")
     alt = _esc(alt or "image")
     return f"""
@@ -906,7 +921,8 @@ def markdown_to_docx_bytes(
                 has_caption=(company_claim_index or person_claim_index) and bool(re.match(r'^#{2,6}\s+',previous)) and _clean_inline_markdown(re.sub(r'^#{2,6}\s+','',previous))==alt
                 if not has_caption:
                     body.append(_paragraph(alt, style="SectionHeading", evidence_bookmarks=evidence_bookmarks, keep_next=company_claim_index or person_claim_index))
-                body.append(_image_drawing(rid, alt))
+                ratio = _company_image_ratio(data,mime) if company_claim_index else 0.68
+                body.append(_image_drawing(rid, alt,ratio=ratio))
             else:
                 body.append(_paragraph(f"{alt}：{image.group(2)}", evidence_bookmarks=evidence_bookmarks))
             i += 1
